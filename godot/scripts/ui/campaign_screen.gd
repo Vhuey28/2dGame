@@ -8,8 +8,11 @@ signal tactical_battle_requested(context: Dictionary)
 
 const W := 768.0
 const H := 576.0
-const MAP_RECT := Rect2(8, 48, 752, 320)
+const MAP_RECT := Rect2(8, 48, 752, 292)
+const TAB_BAR_RECT := Rect2(0, 344, 768, 22)
 const PANEL_RECT := Rect2(8, 378, 752, 190)
+const TERRAIN_PIXELS_PER_CELL := 24
+const PROFILE_EMA_WEIGHT := 0.12
 const CONTEXT_RECT := Rect2(430, 60, 326, 282)
 const GOLD := Color("e1be69")
 const PARCHMENT := Color("e8e8e0")
@@ -53,6 +56,21 @@ var _title_font: Font
 var _time: float = 0.0
 var _last_messages: Dictionary = {}
 var _encounter_army_id: int = 0
+var _terrain_texture: ImageTexture
+var _terrain_cache_world: CampaignWorld
+var _terrain_cache_cols: int = 0
+var _terrain_cache_rows: int = 0
+var _terrain_cache_cell_count: int = 0
+var _profiling_enabled: bool = false
+var _profile_sample_count: int = 0
+var _profile_map_sample_count: int = 0
+var _profile_panels_sample_count: int = 0
+var _profile_draw_sample_count: int = 0
+var _profile_avg_frame_ms: float = 0.0
+var _profile_avg_update_ms: float = 0.0
+var _profile_avg_map_ms: float = 0.0
+var _profile_avg_panels_ms: float = 0.0
+var _profile_avg_draw_ms: float = 0.0
 
 
 func setup(p_world: CampaignWorld) -> void:
@@ -63,11 +81,14 @@ func setup(p_world: CampaignWorld) -> void:
 	active_tab = "OVERVIEW"
 	context = ""
 	_clamp_camera()
+	_invalidate_terrain_cache()
+	_ensure_terrain_cache()
 
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	focus_mode = Control.FOCUS_NONE
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS
 	var serif := SystemFont.new()
 	serif.font_names = PackedStringArray(["Georgia", "Palatino", "Times New Roman", "Serif"])
 	serif.font_weight = 700
@@ -78,9 +99,18 @@ func _ready() -> void:
 func _process(delta: float) -> void:
 	if world == null:
 		return
+	var update_started_us: int = 0
+	if _profiling_enabled:
+		update_started_us = Time.get_ticks_usec()
 	if not paused:
 		world.update(delta, speed)
 		_check_encounters()
+	if _profiling_enabled:
+		var update_ms := float(Time.get_ticks_usec() - update_started_us) / 1000.0
+		var frame_ms := delta * 1000.0
+		_profile_avg_update_ms = _profile_average(_profile_avg_update_ms, update_ms)
+		_profile_avg_frame_ms = _profile_average(_profile_avg_frame_ms, frame_ms)
+		_profile_sample_count += 1
 	if toast_ticks > 0.0:
 		toast_ticks -= delta
 		if toast_ticks <= 0.0:
@@ -96,6 +126,43 @@ func _new_messages() -> void:
 			_last_messages[id] = true
 			toast = String(m["text"])
 			toast_ticks = 4.0
+
+
+func _toggle_profiling() -> void:
+	_profiling_enabled = not _profiling_enabled
+	_profile_sample_count = 0
+	_profile_map_sample_count = 0
+	_profile_panels_sample_count = 0
+	_profile_draw_sample_count = 0
+	_profile_avg_frame_ms = 0.0
+	_profile_avg_update_ms = 0.0
+	_profile_avg_map_ms = 0.0
+	_profile_avg_panels_ms = 0.0
+	_profile_avg_draw_ms = 0.0
+	queue_redraw()
+
+
+func _profile_average(previous: float, sample: float, sample_count: int = -1) -> float:
+	if sample_count < 0:
+		sample_count = _profile_sample_count
+	if sample_count == 0:
+		return sample
+	return lerpf(previous, sample, PROFILE_EMA_WEIGHT)
+
+
+func _draw_profiler() -> void:
+	var rect := Rect2(MAP_RECT.position + Vector2(8, MAP_RECT.size.y - 72), Vector2(236, 64))
+	draw_rect(rect, Color(0.015, 0.025, 0.035, 0.92), true)
+	draw_rect(rect, Color(0.7, 0.58, 0.32, 0.9), false, 1.0)
+	draw_string(_font, rect.position + Vector2(8, 12), "PERFORMANCE · F10 TO CLOSE",
+		HORIZONTAL_ALIGNMENT_LEFT, -1, 8, GOLD)
+	var fps := 1000.0 / maxf(0.01, _profile_avg_frame_ms)
+	draw_string(_font, rect.position + Vector2(8, 27), "Frame %.2f ms · %.1f FPS" % [
+		_profile_avg_frame_ms, fps], HORIZONTAL_ALIGNMENT_LEFT, -1, 9, PARCHMENT)
+	draw_string(_font, rect.position + Vector2(8, 41), "World %.3f ms · Map %.3f ms" % [
+		_profile_avg_update_ms, _profile_avg_map_ms], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, MUTED)
+	draw_string(_font, rect.position + Vector2(8, 54), "Panels %.3f · Total %.3f ms" % [
+		_profile_avg_panels_ms, _profile_avg_draw_ms], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, MUTED)
 
 
 # ===========================================================================
@@ -128,6 +195,234 @@ func _settlement_screen(s: Dictionary) -> Vector2:
 
 func _player_pos() -> Vector2:
 	return Vector2(float(world.player["x"]), float(world.player["y"]))
+
+
+# Terrain does not change during a campaign; rebuild only when the world is replaced.
+func _invalidate_terrain_cache() -> void:
+	_terrain_texture = null
+	_terrain_cache_world = null
+	_terrain_cache_cols = 0
+	_terrain_cache_rows = 0
+	_terrain_cache_cell_count = 0
+
+
+func _ensure_terrain_cache() -> bool:
+	if world == null or world.terrain_cols <= 0 or world.terrain_rows <= 0:
+		return false
+	if _terrain_texture != null and _terrain_cache_world == world \
+			and _terrain_cache_cols == world.terrain_cols \
+			and _terrain_cache_rows == world.terrain_rows \
+			and _terrain_cache_cell_count == world.terrain.size():
+		return true
+	var cols := world.terrain_cols
+	var rows := world.terrain_rows
+	var image := Image.create(cols * TERRAIN_PIXELS_PER_CELL,
+		rows * TERRAIN_PIXELS_PER_CELL, true, Image.FORMAT_RGBA8)
+	if image.is_empty():
+		return false
+	for row in range(rows):
+		for col in range(cols):
+			var terrain_index := row * cols + col
+			var terrain_type := CampaignWorld.TERRAIN_PLAINS
+			if terrain_index < world.terrain.size():
+				terrain_type = int(world.terrain[terrain_index])
+			terrain_type = clampi(terrain_type, 0, TERRAIN_COLOURS.size() - 1)
+			var cell_colour: Color = TERRAIN_COLOURS[terrain_type]
+			var shade := 0.94 + 0.06 * sin(float(row * 31 + col * 17))
+			cell_colour = cell_colour.darkened(1.0 - shade)
+			var cell_origin := Vector2i(col * TERRAIN_PIXELS_PER_CELL,
+				row * TERRAIN_PIXELS_PER_CELL)
+			image.fill_rect(Rect2i(cell_origin,
+				Vector2i(TERRAIN_PIXELS_PER_CELL, TERRAIN_PIXELS_PER_CELL)), cell_colour)
+			if terrain_type != CampaignWorld.TERRAIN_FOREST \
+					and terrain_type != CampaignWorld.TERRAIN_MOUNTAINS:
+				continue
+			for pixel_y in range(TERRAIN_PIXELS_PER_CELL):
+				var normalized_y := (float(pixel_y) + 0.5) / float(TERRAIN_PIXELS_PER_CELL)
+				var mountain_left := 0.5
+				var mountain_right := 0.5
+				var mountain_row_visible := false
+				if terrain_type == CampaignWorld.TERRAIN_MOUNTAINS \
+						and normalized_y >= 0.18 and normalized_y <= 0.8:
+					var mountain_progress := (normalized_y - 0.18) / 0.62
+					mountain_left = 0.5 - mountain_progress * 0.35
+					mountain_right = 0.5 + mountain_progress * 0.35
+					mountain_row_visible = true
+				for pixel_x in range(TERRAIN_PIXELS_PER_CELL):
+					var normalized_x := (float(pixel_x) + 0.5) / float(TERRAIN_PIXELS_PER_CELL)
+					var overlay := false
+					var overlay_colour := Color(0.12, 0.22, 0.12)
+					var overlay_strength := 0.8
+					if terrain_type == CampaignWorld.TERRAIN_FOREST:
+						var dx := normalized_x - 0.5
+						var dy := normalized_y - 0.5
+						overlay = dx * dx + dy * dy <= 0.16 * 0.16
+					else:
+						overlay = mountain_row_visible and normalized_x >= mountain_left \
+							and normalized_x <= mountain_right
+						overlay_colour = Color(0.32, 0.32, 0.34)
+						overlay_strength = 0.9
+				if overlay:
+					image.set_pixel(cell_origin.x + pixel_x, cell_origin.y + pixel_y,
+						cell_colour.lerp(overlay_colour, overlay_strength))
+	image.generate_mipmaps()
+	_terrain_texture = ImageTexture.create_from_image(image)
+	_terrain_cache_world = world
+	_terrain_cache_cols = cols
+	_terrain_cache_rows = rows
+	_terrain_cache_cell_count = world.terrain.size()
+	return _terrain_texture != null
+
+
+func _draw_cached_terrain() -> void:
+	if not _ensure_terrain_cache():
+		return
+	var scale := _base_scale()
+	var terrain_screen_rect := Rect2(_w2s(world.bounds.position), world.bounds.size * scale)
+	var visible_rect := terrain_screen_rect.intersection(MAP_RECT)
+	if visible_rect.size.x <= 0.0 or visible_rect.size.y <= 0.0:
+		return
+	var texture_size := Vector2(_terrain_texture.get_size())
+	var source_scale := texture_size / terrain_screen_rect.size
+	var source_rect := Rect2((visible_rect.position - terrain_screen_rect.position) * source_scale,
+		visible_rect.size * source_scale)
+	draw_texture_rect_region(_terrain_texture, visible_rect, source_rect, Color.WHITE)
+
+
+func _pending_simulation_minutes() -> float:
+	if paused or world == null:
+		return 0.0
+	return clampf(float(world._accumulator), 0.0, 1.0)
+
+
+func _fractional_hour() -> float:
+	if paused or world == null:
+		return 0.0
+	var minute_in_hour := float(world.minute % CampaignWorld.MINUTES_PER_HOUR)
+	return (minute_in_hour + _pending_simulation_minutes()) / float(CampaignWorld.MINUTES_PER_HOUR)
+
+
+func _visual_player_position() -> Vector2:
+	var position := _player_pos()
+	if paused or not bool(world.player.get("traveling", false)):
+		return position
+	var route: Array = world.player.get("travel_route", [])
+	var index := int(world.player.get("travel_index", 0))
+	if route.size() < 2 or index < 0 or index >= route.size() - 1:
+		return position
+	var a_id := int(route[index])
+	var b_id := int(route[index + 1])
+	var destination := position
+	var distance := 0.0
+	var road: Dictionary = {}
+	if b_id < 0:
+		destination = Vector2(float(world.player.get("travel_target_x", position.x)),
+			float(world.player.get("travel_target_y", position.y)))
+		distance = position.distance_to(destination)
+	else:
+		if not world.settlements.has(a_id) or not world.settlements.has(b_id):
+			return position
+		var a: Dictionary = world.settlements[a_id]
+		var b: Dictionary = world.settlements[b_id]
+		position = Vector2(float(a["x"]), float(a["y"]))
+		destination = Vector2(float(b["x"]), float(b["y"]))
+		distance = position.distance_to(destination)
+		road = world.road_between(a_id, b_id)
+		if not road.is_empty() and bool(road.get("blocked", false)):
+			return _player_pos()
+	var progress := float(world.player.get("travel_progress", 0.0))
+	var step := world.travel_speed_per_hour() * 0.1 * _pending_simulation_minutes() \
+		/ maxf(1.0, distance)
+	if b_id >= 0 and not road.is_empty():
+		step *= 1.0 - float(road.get("danger", 0.0)) * 0.35
+	var visual_progress := progress + step
+	if visual_progress >= 1.0:
+		return destination
+	return position.lerp(destination, clampf(visual_progress, 0.0, 1.0))
+
+
+func _visual_army_position(army: Dictionary) -> Vector2:
+	var position := Vector2(float(army.get("x", 0.0)), float(army.get("y", 0.0)))
+	var army_id := int(army.get("id", 0))
+	if army_id == int(world.player.get("commanded_army_id", 0)) \
+			and bool(world.player.get("traveling", false)):
+		return _visual_player_position()
+	if bool(army.get("garrison", false)) or bool(army.get("player_commanded", false)) \
+			or bool(army.get("routed", false)) or int(army.get("soldiers", 0)) <= 0:
+		return position
+	var route: Array = army.get("route", [])
+	var index := int(army.get("route_index", 0))
+	if route.size() < 2 or index < 0 or index >= route.size() - 1:
+		return position
+	var a_id := int(route[index])
+	var b_id := int(route[index + 1])
+	if not world.settlements.has(a_id) or not world.settlements.has(b_id):
+		return position
+	var a: Dictionary = world.settlements[a_id]
+	var b: Dictionary = world.settlements[b_id]
+	var a_pos := Vector2(float(a["x"]), float(a["y"]))
+	var b_pos := Vector2(float(b["x"]), float(b["y"]))
+	var distance := a_pos.distance_to(b_pos)
+	var speed := 42.0 * (0.7 + float(army.get("morale", 0.5)) * 0.4) \
+		/ maxf(1.0, float(army.get("soldiers", 0)) / 120.0)
+	var progress := float(army.get("progress", 0.0)) \
+		+ speed / maxf(24.0, distance) * _fractional_hour()
+	return a_pos.lerp(b_pos, clampf(progress, 0.0, 1.0))
+
+
+func _visual_caravan_position(caravan: Dictionary) -> Vector2:
+	var position := Vector2(float(caravan.get("x", 0.0)), float(caravan.get("y", 0.0)))
+	if String(caravan.get("state", "")) == "BLOCKED":
+		return position
+	var route: Array = caravan.get("route", [])
+	var index := int(caravan.get("route_index", 0))
+	if route.size() < 2 or index < 0 or index >= route.size() - 1:
+		return position
+	var a_id := int(route[index])
+	var b_id := int(route[index + 1])
+	if not world.settlements.has(a_id) or not world.settlements.has(b_id):
+		return position
+	var road: Dictionary = world.road_between(a_id, b_id)
+	if not road.is_empty() and bool(road.get("blocked", false)):
+		return position
+	var a: Dictionary = world.settlements[a_id]
+	var b: Dictionary = world.settlements[b_id]
+	var a_pos := Vector2(float(a["x"]), float(a["y"]))
+	var b_pos := Vector2(float(b["x"]), float(b["y"]))
+	var distance := a_pos.distance_to(b_pos)
+	var progress := float(caravan.get("progress", 0.0)) \
+		+ 28.0 * _fractional_hour() / maxf(30.0, distance)
+	return a_pos.lerp(b_pos, clampf(progress, 0.0, 1.0))
+
+
+func _clip_line_to_map(start: Vector2, finish: Vector2) -> PackedVector2Array:
+	var rect := MAP_RECT.grow(-1.0)
+	var delta := finish - start
+	var t_min := 0.0
+	var t_max := 1.0
+	var p_values := [-delta.x, delta.x, -delta.y, delta.y]
+	var q_values := [start.x - rect.position.x, rect.end.x - start.x,
+		start.y - rect.position.y, rect.end.y - start.y]
+	for index in range(4):
+		var p := float(p_values[index])
+		var q := float(q_values[index])
+		if is_zero_approx(p):
+			if q < 0.0:
+				return PackedVector2Array()
+			continue
+		var ratio := q / p
+		if p < 0.0:
+			t_min = maxf(t_min, ratio)
+		else:
+			t_max = minf(t_max, ratio)
+		if t_min > t_max:
+			return PackedVector2Array()
+	return PackedVector2Array([start + delta * t_min, start + delta * t_max])
+
+
+func _rect_inside_map(rect: Rect2) -> bool:
+	return rect.position.x >= MAP_RECT.position.x and rect.position.y >= MAP_RECT.position.y \
+		and rect.end.x <= MAP_RECT.end.x and rect.end.y <= MAP_RECT.end.y
 
 
 # ===========================================================================
@@ -247,6 +542,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			_save_game()
 		KEY_F9:
 			_load_game()
+		KEY_F10:
+			_toggle_profiling()
 		KEY_F:
 			_focus_player()
 		KEY_ENTER, KEY_KP_ENTER:
@@ -625,6 +922,8 @@ func _load_game() -> void:
 		_flash("Campaign save is corrupt.")
 		return
 	world = CampaignWorld.from_save_dict(parsed)
+	_invalidate_terrain_cache()
+	_ensure_terrain_cache()
 	if game != null:
 		game.campaign_world = world
 	_last_messages.clear()
@@ -759,11 +1058,24 @@ func record_tactical_result(context_data: Dictionary, victory: bool) -> void:
 func _draw() -> void:
 	if world == null:
 		return
+	var draw_started_us: int = 0
+	if _profiling_enabled:
+		draw_started_us = Time.get_ticks_usec()
 	_buttons.clear()
 	_new_messages()
 	draw_rect(Rect2(0, 0, W, H), Color(0.035, 0.05, 0.062), true)
 	_draw_top_bar()
+	var map_started_us: int = 0
+	if _profiling_enabled:
+		map_started_us = Time.get_ticks_usec()
 	_draw_map()
+	if _profiling_enabled:
+		var map_ms := float(Time.get_ticks_usec() - map_started_us) / 1000.0
+		_profile_avg_map_ms = _profile_average(_profile_avg_map_ms, map_ms, _profile_map_sample_count)
+		_profile_map_sample_count += 1
+	var panels_started_us: int = 0
+	if _profiling_enabled:
+		panels_started_us = Time.get_ticks_usec()
 	_draw_tab_bar()
 	_draw_panel()
 	if context == "market" or context == "notice" or context == "people"\
@@ -773,6 +1085,16 @@ func _draw() -> void:
 	if help_open:
 		_draw_help()
 	_draw_toast()
+	if _profiling_enabled:
+		var panels_ms := float(Time.get_ticks_usec() - panels_started_us) / 1000.0
+		_profile_avg_panels_ms = _profile_average(_profile_avg_panels_ms,
+			panels_ms, _profile_panels_sample_count)
+		_profile_panels_sample_count += 1
+		if not help_open:
+			_draw_profiler()
+		var draw_ms := float(Time.get_ticks_usec() - draw_started_us) / 1000.0
+		_profile_avg_draw_ms = _profile_average(_profile_avg_draw_ms, draw_ms, _profile_draw_sample_count)
+		_profile_draw_sample_count += 1
 
 
 func _draw_top_bar() -> void:
@@ -828,31 +1150,7 @@ func _draw_top_bar() -> void:
 
 func _draw_map() -> void:
 	draw_rect(MAP_RECT, Color("16202a"), true)
-	var cell_w := world.bounds.size.x / float(world.terrain_cols)
-	var cell_h := world.bounds.size.y / float(world.terrain_rows)
-	var scale := _base_scale()
-	var block := Vector2(cell_w, cell_h) * scale
-	var map_origin := _w2s(Vector2.ZERO)
-	for row in range(world.terrain_rows):
-		for col in range(world.terrain_cols):
-			var t := int(world.terrain[row * world.terrain_cols + col])
-			var pos := map_origin + Vector2(col * block.x, row * block.y)
-			if not MAP_RECT.grow(20).has_point(pos):
-				continue
-			var colour: Color = TERRAIN_COLOURS[clampi(t, 0, TERRAIN_COLOURS.size() - 1)]
-			# Deterministic texture variation so the map does not look flat.
-			var shade := 0.94 + 0.06 * sin(float(row * 31 + col * 17))
-			colour = colour.darkened(1.0 - shade)
-			draw_rect(Rect2(pos, block + Vector2(1, 1)), colour, true)
-			if t == CampaignWorld.TERRAIN_FOREST and scale > 0.5:
-				draw_circle(pos + block * 0.5, maxf(1.0, block.x * 0.16), Color(0.12, 0.22, 0.12, 0.8))
-			elif t == CampaignWorld.TERRAIN_MOUNTAINS and scale > 0.5:
-				var pts := PackedVector2Array([
-					pos + Vector2(block.x * 0.15, block.y * 0.8),
-					pos + Vector2(block.x * 0.5, block.y * 0.18),
-					pos + Vector2(block.x * 0.85, block.y * 0.8),
-				])
-				draw_colored_polygon(pts, Color(0.32, 0.32, 0.34, 0.9))
+	_draw_cached_terrain()
 	# Province names.
 	for pid in world.provinces:
 		var province: Dictionary = world.provinces[pid]
@@ -866,32 +1164,46 @@ func _draw_map() -> void:
 		if count > 0:
 			centre /= float(count)
 			var label := String(province["name"]).to_upper()
-			draw_string(_font, _w2s(centre) + Vector2(-40, -18), label,
-				HORIZONTAL_ALIGNMENT_LEFT, 120, 9, Color(0.85, 0.84, 0.72, 0.42))
-	# Roads.
+			var label_pos := _w2s(centre) + Vector2(-40, -18)
+			var label_width := minf(_tw(label, 9), 120.0)
+			if _rect_inside_map(Rect2(label_pos + Vector2(0, -9), Vector2(label_width, 12))):
+				draw_string(_font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, 120, 9,
+					Color(0.85, 0.84, 0.72, 0.42))
+	# Roads are clipped to the map viewport so they cannot leak into the tabs or panels.
 	for road in world.roads:
-		var a: Dictionary = world.settlements[int(road["a"])]
-		var b: Dictionary = world.settlements[int(road["b"])]
+		var a_id := int(road["a"])
+		var b_id := int(road["b"])
+		if not world.settlements.has(a_id) or not world.settlements.has(b_id):
+			continue
+		var a: Dictionary = world.settlements[a_id]
+		var b: Dictionary = world.settlements[b_id]
 		var pa := _w2s(Vector2(float(a["x"]), float(a["y"])))
 		var pb := _w2s(Vector2(float(b["x"]), float(b["y"])))
+		var clipped := _clip_line_to_map(pa, pb)
+		if clipped.size() < 2:
+			continue
 		var danger := float(road["danger"])
 		var col := Color(0.62, 0.56, 0.4, 0.55)
 		if bool(road["blocked"]):
 			col = Color(0.7, 0.25, 0.2, 0.65)
 		elif danger > 0.1:
 			col = Color(0.68, 0.5, 0.28, 0.6)
-		draw_line(pa, pb, col, 2.0 if zoom > 0.9 else 1.0)
+		draw_line(clipped[0], clipped[1], col, 2.0 if zoom > 0.9 else 1.0)
 	# Armies (skip garrisons; they sit inside settlements).
 	for aid in world.armies:
 		var army: Dictionary = world.armies[aid]
-		if bool(army["garrison"]):
+		if bool(army.get("garrison", false)):
 			continue
-		var pos := _w2s(Vector2(float(army["x"]), float(army["y"])))
-		var realm: Dictionary = world.realms[int(army["realm_id"])]
+		var pos := _w2s(_visual_army_position(army))
+		var size := 6.0
+		if not _rect_inside_map(Rect2(pos - Vector2(14, 14), Vector2(28, 28))):
+			continue
+		var realm: Dictionary = world.realms.get(int(army.get("realm_id", 0)), {})
+		if realm.is_empty():
+			continue
 		var colour: Color = realm["colour"]
 		var hostile := int(army["realm_id"]) != int(world.player["affiliated_realm_id"]) \
 			and world.is_at_war(int(world.player["affiliated_realm_id"]), int(army["realm_id"]))
-		var size := 6.0
 		var pts := PackedVector2Array([pos + Vector2(0, -size), pos + Vector2(size, size * 0.7),
 			pos + Vector2(-size, size * 0.7)])
 		draw_colored_polygon(pts, colour)
@@ -901,18 +1213,24 @@ func _draw_map() -> void:
 		if selected_army_id == int(aid):
 			draw_arc(pos, size + 7.0, 0, TAU, 18, GOLD, 2.0)
 		if zoom > 1.4 or _hover == "army_%d" % int(aid):
-			draw_string(_font, pos + Vector2(9, 4), "%d" % int(army["soldiers"]),
-				HORIZONTAL_ALIGNMENT_LEFT, -1, 9, PARCHMENT)
+			var soldiers := "%d" % int(army["soldiers"])
+			var count_pos := pos + Vector2(9, 4)
+			if _rect_inside_map(Rect2(count_pos + Vector2(0, -9), Vector2(_tw(soldiers, 9), 12))):
+				draw_string(_font, count_pos, soldiers, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, PARCHMENT)
 	# Caravans.
 	for cid in world.caravans:
 		var caravan: Dictionary = world.caravans[cid]
-		var pos := _w2s(Vector2(float(caravan["x"]), float(caravan["y"])))
-		draw_rect(Rect2(pos - Vector2(3, 2), Vector2(7, 5)), Color(0.72, 0.58, 0.3), true)
+		var pos := _w2s(_visual_caravan_position(caravan))
+		var marker_rect := Rect2(pos - Vector2(3, 2), Vector2(7, 5))
+		if _rect_inside_map(marker_rect):
+			draw_rect(marker_rect, Color(0.72, 0.58, 0.3), true)
 	# Settlements.
 	for sid in world.settlements:
 		var s: Dictionary = world.settlements[sid]
 		var pos := _settlement_screen(s)
-		var realm: Dictionary = world.realms[int(s["realm_id"])]
+		var realm: Dictionary = world.realms.get(int(s["realm_id"]), {})
+		if realm.is_empty():
+			continue
 		var colour: Color = realm["colour"]
 		var capital := int(realm["capital_settlement_id"]) == int(sid)
 		var radius := 6.0
@@ -922,6 +1240,14 @@ func _draw_map() -> void:
 			"Town": radius = 6.5
 			"Fort": radius = 6.0
 			_: radius = 4.5
+		var outer_radius := radius
+		if capital:
+			outer_radius = maxf(outer_radius, radius + 4.0)
+		if selected_settlement_id == int(sid):
+			outer_radius = maxf(outer_radius, radius + 7.0)
+		if not _rect_inside_map(Rect2(pos - Vector2(outer_radius, outer_radius),
+			Vector2(outer_radius * 2.0, outer_radius * 2.0))):
+			continue
 		draw_circle(pos, radius + 2.0, Color(0.02, 0.03, 0.04, 0.8))
 		draw_circle(pos, radius, colour)
 		draw_circle(pos, radius * 0.45, Color(0.9, 0.84, 0.65, 0.9))
@@ -932,34 +1258,44 @@ func _draw_map() -> void:
 		var label := String(s["name"])
 		var tw := _tw(label, 10)
 		var label_pos := pos + Vector2(-tw * 0.5, radius + 15)
-		draw_rect(Rect2(label_pos + Vector2(-3, -9), Vector2(tw + 6, 12)), Color(0.02, 0.03, 0.04, 0.55), true)
-		draw_string(_font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10,
-			PARCHMENT if selected_settlement_id == int(sid) else Color(0.82, 0.82, 0.76))
-	# Player marker.
-	var ppos := _w2s(_player_pos())
-	draw_circle(ppos, 8.0, Color(0.05, 0.06, 0.07, 0.9))
-	draw_circle(ppos, 6.0, Color(0.95, 0.82, 0.38))
-	draw_arc(ppos, 9.0 + sin(_time * 3.0) * 1.2, 0, TAU, 22, Color(1, 0.9, 0.5, 0.7), 1.5)
-	if bool(world.player["traveling"]):
-		var dest := int(world.player["travel_destination_id"])
+		var label_rect := Rect2(label_pos + Vector2(-3, -9), Vector2(tw + 6, 12))
+		if _rect_inside_map(label_rect):
+			draw_rect(label_rect, Color(0.02, 0.03, 0.04, 0.55), true)
+			draw_string(_font, label_pos, label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10,
+				PARCHMENT if selected_settlement_id == int(sid) else Color(0.82, 0.82, 0.76))
+	# Player route and party marker are positioned continuously between world ticks.
+	var player_position := _visual_player_position()
+	var ppos := _w2s(player_position)
+	if bool(world.player.get("traveling", false)):
+		var dest := int(world.player.get("travel_destination_id", 0))
 		if dest != 0 and world.settlements.has(dest):
 			var s: Dictionary = world.settlements[dest]
 			var target := _w2s(Vector2(float(s["x"]), float(s["y"])))
-			draw_dashed_line(ppos, target, Color(0.95, 0.82, 0.38, 0.55), 1.5, 6.0)
-	# Border of the map area.
+			var route_line := _clip_line_to_map(ppos, target)
+			if route_line.size() >= 2:
+				draw_dashed_line(route_line[0], route_line[1],
+					Color(0.95, 0.82, 0.38, 0.55), 1.5, 6.0)
+	if _rect_inside_map(Rect2(ppos - Vector2(10.5, 10.5), Vector2(21, 21))):
+		draw_circle(ppos, 8.0, Color(0.05, 0.06, 0.07, 0.9))
+		draw_circle(ppos, 6.0, Color(0.95, 0.82, 0.38))
+		draw_arc(ppos, 9.0 + sin(_time * 3.0) * 1.2, 0, TAU, 22, Color(1, 0.9, 0.5, 0.7), 1.5)
+	# Border and legend are fully contained by the map viewport.
 	draw_rect(MAP_RECT, Color(0.42, 0.36, 0.24, 0.9), false, 1.0)
-	# Legend.
+	var legend_rect := Rect2(MAP_RECT.position + Vector2(4, MAP_RECT.size.y - 20), Vector2(370, 16))
+	draw_rect(legend_rect, Color(0.02, 0.03, 0.04, 0.58), true)
 	draw_string(_font, MAP_RECT.position + Vector2(8, MAP_RECT.size.y - 8),
 		"Drag to pan · Wheel to zoom · Click a settlement to travel · F to focus",
-		HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(0.75, 0.78, 0.72, 0.6))
+		HORIZONTAL_ALIGNMENT_LEFT, MAP_RECT.size.x - 16, 9, Color(0.75, 0.78, 0.72, 0.82))
 
 
 func _draw_tab_bar() -> void:
-	draw_rect(Rect2(0, 370, W, 8), Color(0.03, 0.05, 0.07, 1.0), true)
-	var tab_w := W / float(TAB_NAMES.size())
+	draw_rect(Rect2(0, TAB_BAR_RECT.end.y, W, PANEL_RECT.position.y - TAB_BAR_RECT.end.y),
+		Color(0.03, 0.05, 0.07, 1.0), true)
+	var tab_w := TAB_BAR_RECT.size.x / float(TAB_NAMES.size())
 	for i in range(TAB_NAMES.size()):
 		var name: String = TAB_NAMES[i]
-		var rect := Rect2(i * tab_w, 350, tab_w - 2, 22)
+		var rect := Rect2(TAB_BAR_RECT.position.x + i * tab_w,
+			TAB_BAR_RECT.position.y, tab_w - 2, TAB_BAR_RECT.size.y)
 		var active := active_tab == name
 		var fill := Color(0.09, 0.13, 0.16, 0.98)
 		if active:
@@ -1382,6 +1718,7 @@ func _draw_codex() -> void:
 		"Tab / 1-9: switch panel",
 		"Space: pause · +/-: speed",
 		"F5 / F9: save / load",
+		"F10: performance overlay",
 		"H: help · Esc: back",
 	]
 	for i in range(controls.size()):
@@ -1676,7 +2013,7 @@ func _draw_help() -> void:
 		"  Lords and kings set laws, declare war, and make peace.",
 		"  Battles can be auto-resolved or fought in the tactical field.",
 		"",
-		"KEYS — Tab/1-0 panels · Space pause · +/- speed · Enter context · Esc back · F5/F9 save/load",
+		"KEYS — Tab/1-0 panels · Space pause · +/- speed · F10 performance · Esc back",
 	]
 	var ly := y + 38
 	for line in lines:
