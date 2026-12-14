@@ -1,0 +1,4 @@
+# Godot editor/import cache and macOS metadata
+.godot/
+._*
+.DS_Store

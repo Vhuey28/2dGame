@@ -1,0 +1,18 @@
+{
+	"version": 1,
+	"categories": [
+		"events",
+		"topics",
+		"catalogs",
+		"economy",
+		"scenes",
+		"quests",
+		"laws",
+		"factions",
+		"items",
+		"recipes",
+		"settlements",
+		"names"
+	],
+	"note": "Authored prose lives here. This file is deliberately content-free."
+}

@@ -1,0 +1,9 @@
+{
+	"id": "topic.test_prices",
+	"category": "topics",
+	"prompt": "Placeholder topic used only by the content validator test.",
+	"conditions": {},
+	"effects": [
+		{"type": "add_knowledge", "fact": "fact.test_prices", "confidence": 0.8}
+	]
+}

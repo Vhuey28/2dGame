@@ -1,0 +1,6 @@
+{
+	"id": "event.duplicate",
+	"category": "events",
+	"title": "First duplicate",
+	"text": "Ignored by the duplicate check."
+}

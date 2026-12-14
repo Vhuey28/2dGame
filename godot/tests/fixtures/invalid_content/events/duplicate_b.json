@@ -1,0 +1,6 @@
+{
+	"id": "event.duplicate",
+	"category": "events",
+	"title": "Second duplicate",
+	"text": "This file should trigger a duplicate-id error."
+}

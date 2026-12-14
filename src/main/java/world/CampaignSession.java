@@ -12,6 +12,7 @@ import world.politics.Government;
 import world.politics.Office;
 import world.politics.Title;
 import world.save.CampaignSaveCodec;
+import world.event.ScheduledEvent;
 
 import java.util.ArrayList;
 
@@ -31,10 +32,33 @@ public final class CampaignSession {
     private final WorldSimulation simulation;
     private final PlayerCampaignState playerState;
     private final ContractSystem contractSystem;
+    private final CompanionSystem companionSystem;
     private final CheatService cheatService;
+    /** Completed contracts already credited to companion quest progress. */
+    private final java.util.Set<Long> companionHandledContracts = new java.util.HashSet<>();
     private world.local.LocalSceneSimulation localScene;
     private volatile CampaignSnapshot snapshot;
     private long lastSnapshotMinute = Long.MIN_VALUE;
+
+    /** Convenience: posts an INFO message to the UI queue. */
+    private void postInfo(String text) { post(CampaignSnapshot.MessageView.Type.INFO, text, 6); }
+    private void postSuccess(String text) { post(CampaignSnapshot.MessageView.Type.SUCCESS, text, 8); }
+    private void postWarning(String text) { post(CampaignSnapshot.MessageView.Type.WARNING, text, 10); }
+    private void postError(String text) { post(CampaignSnapshot.MessageView.Type.ERROR, text, 12); }
+    private void postObjective(String text) { post(CampaignSnapshot.MessageView.Type.OBJECTIVE, text, 15); }
+    private void postEvent(String text) { post(CampaignSnapshot.MessageView.Type.EVENT, text, 10); }
+
+    /**
+     * Queues a message and immediately republishes the snapshot so feedback is
+     * visible even while the world clock is paused. Messages raised during world
+     * generation are left for the constructor's first snapshot.
+     */
+    private void post(CampaignSnapshot.MessageView.Type type, String text, int ttlSeconds) {
+        simulation.getContext().postMessage(type, text, ttlSeconds);
+        if (snapshot == null) return;
+        snapshot = CampaignSnapshot.capture(simulation);
+        lastSnapshotMinute = clock.getWorldMinute();
+    }
 
     public CampaignSession(long seed) {
         this.seed = seed;
@@ -42,6 +66,7 @@ public final class CampaignSession {
         this.clock = new WorldClock(0L);
         this.simulation = new WorldSimulation(clock, world);
         this.contractSystem = simulation.getContractSystem();
+        this.companionSystem = new CompanionSystem(simulation.getContext());
         this.cheatService = new CheatService(simulation);
         configureRandomStreams(seed);
 
@@ -54,6 +79,40 @@ public final class CampaignSession {
         // select 1x, 60x, or 1440x from the campaign map.
         clock.setSpeed(60);
         refreshSnapshot();
+        // Schedule ambition events that trigger based on player progression
+        scheduleAmbitionEvents();
+    }
+
+    /**
+     * Schedules dynamic ambition events that appear as the player reaches new tiers.
+     * Uses ScheduledEventQueue to trigger at appropriate world minutes.
+     */
+    private void scheduleAmbitionEvents() {
+        long startMinute = clock.getWorldMinute();
+        SeededRandom random = simulation.getContext().getRandom("DEFAULT");
+
+        // Event 1: The Rival Claimant (triggers when player becomes a lord)
+        simulation.getContext().scheduledEvents.enqueue(new ScheduledEvent(
+                world.idGenerator.next(), startMinute + 30L * WorldConfig.MINUTES_PER_DAY,
+                "AMBITION_RIVAL_CLAIMANT", null));
+
+        // Event 2: The Lost Heir (triggers when player becomes a ruler)
+        simulation.getContext().scheduledEvents.enqueue(new ScheduledEvent(
+                world.idGenerator.next(), startMinute + 90L * WorldConfig.MINUTES_PER_DAY,
+                "AMBITION_LOST_HEIR", null));
+
+        // Event 3: The Ancient Threat (triggers when player forms an empire)
+        simulation.getContext().scheduledEvents.enqueue(new ScheduledEvent(
+                world.idGenerator.next(), startMinute + 180L * WorldConfig.MINUTES_PER_DAY,
+                "AMBITION_ANCIENT_THREAT", null));
+
+        // Recurring opportunity events
+        for (int i = 1; i <= 12; i++) {
+            long monthOffset = i * WorldConfig.MINUTES_PER_MONTH;
+            simulation.getContext().scheduledEvents.enqueue(new ScheduledEvent(
+                    world.idGenerator.next(), startMinute + monthOffset,
+                    "AMBITION_MONTHLY_OPPORTUNITY", String.valueOf(i)));
+        }
     }
 
     private PlayerCampaignState createPlayerAdventurer() {
@@ -112,9 +171,27 @@ public final class CampaignSession {
         processCaptivity(currentMinute);
         processHoldingIncome(currentMinute);
         contractSystem.processDeadlines(playerState, currentMinute);
+        syncCompanionProgress(currentMinute);
+        playerState.updateObjective(world, currentMinute);
         if (currentMinute != lastSnapshotMinute) {
             refreshSnapshot();
+            // Clear message queue after snapshot captures it
+            simulation.getContext().messageQueue.clear();
         }
+    }
+
+    /** Credits newly completed player contracts to companion quests and refreshes bonds. */
+    private void syncCompanionProgress(long minute) {
+        WorldParty party = world.parties.get(playerState.partyId);
+        if (party == null) return;
+        for (Contract contract : world.contracts.values()) {
+            if (contract.status != Contract.ContractStatus.COMPLETED
+                    || contract.takerPartyId == null
+                    || contract.takerPartyId.longValue() != party.id) continue;
+            if (!companionHandledContracts.add(contract.id)) continue;
+            companionSystem.onContractCompleted(party, minute);
+        }
+        companionSystem.refresh(party, playerState.reputation, minute);
     }
 
     public CommandResult buyFromSettlement(long settlementId, GoodType good, int quantity) {
@@ -135,6 +212,7 @@ public final class CampaignSession {
         settlement.publicStockpile.remove(good, quantity);
         playerState.cargo.add(good, quantity);
         refreshSnapshot();
+        postSuccess("Bought " + quantity + " " + good + " for " + (quantity * price) + "c at " + settlement.name + ".");
         return CommandResult.accepted();
     }
 
@@ -155,6 +233,7 @@ public final class CampaignSession {
         settlement.publicStockpile.add(good, quantity);
         household.account.add(quantity * price);
         refreshSnapshot();
+        postSuccess("Sold " + quantity + " " + good + " for " + (quantity * price) + "c at " + settlement.name + ".");
         return CommandResult.accepted();
     }
 
@@ -320,9 +399,11 @@ public final class CampaignSession {
 
         Settlement destination = destinationSettlementId == null ? null
                 : world.geography.getSettlement(destinationSettlementId);
-        return new CommandResult(true, "TRAVEL_STARTED", destination == null
+        String msg = destination == null
                 ? "Riding cross-country to the marked position."
-                : "Riding cross-country to " + destination.name + ".");
+                : "Riding cross-country to " + destination.name + ".";
+        postInfo(msg);
+        return new CommandResult(true, "TRAVEL_STARTED", msg);
     }
 
     /** Halts the party at its current map position, entering a settlement if already inside it. */
@@ -591,6 +672,12 @@ public final class CampaignSession {
                         playerState.cargo.totalQuantity() / (double) playerState.cargoCapacity));
         double speed = 10.0 * (1.0 - 0.15 * loadRatio)
                 / (1.0 + Math.max(0, partySize - 5) * 0.02);
+        if (party != null) {
+            // Stance and morale are meaningful without becoming a hard gate:
+            // a happy, aggressive party is roughly 10-20% faster.
+            speed *= party.stance.travelSpeedMultiplier
+                    * (0.90 + Math.max(0, Math.min(100, party.morale)) / 500.0);
+        }
         Army army = commandedArmy();
         if (isCommandedArmyWithPlayer(army, previousDestination)) {
             speed = Math.min(speed, army.speedPerHour);
@@ -751,6 +838,7 @@ public final class CampaignSession {
             }
         }
         playerState.clearTravel();
+        postEvent("Arrived at " + (destination == null ? "the settlement" : destination.name) + ".");
         if (armyWithPlayer) {
             syncCommandedArmyWithPlayerParty(accompanyingArmy);
             if (accompanyingArmy.order == Army.ArmyOrder.RETURN_HOME
@@ -762,6 +850,9 @@ public final class CampaignSession {
             }
         }
         contractSystem.onPlayerArrived(playerState, clock.getWorldMinute());
+        if (party != null) {
+            companionSystem.onSettlementVisited(party, settlementId, clock.getWorldMinute());
+        }
     }
 
     /** Settlement actions are unavailable while the party is between settlements. */
@@ -832,15 +923,313 @@ public final class CampaignSession {
         companion.goalReason = "Joined your party for pay, protection and opportunity";
         companion.goalUrgency = 45;
         companion.goalUpdatedMinute = minute;
+        companionSystem.initializeCompanion(companion, party, minute);
         world.indexes.rebuild(world, clock.getWorldMinute());
         refreshSnapshot();
+        String role = companion.companionRole == null ? "companion" : companion.companionRole.label;
+        postSuccess(companion.givenName + " " + companion.familyName + " joins as a " + role + ".");
+        postInfo("Personal goal: " + companionSystem.questSummary(companion)
+                + " · Party morale " + party.morale + "%");
         return new CommandResult(true, "RECRUITED",
-                companion.givenName + " has joined your party");
+                companion.givenName + " has joined your party as a " + role
+                        + ". Goal: " + companionSystem.questSummary(companion));
+    }
+
+    /** Changes the party's travel doctrine. Applies immediately to future journeys. */
+    public CommandResult setPartyStance(WorldParty.PartyStance stance) {
+        WorldParty party = world.parties.get(playerState.partyId);
+        if (party == null) return CommandResult.rejected("INVALID_STATE", "Party not found");
+        if (stance == null) stance = WorldParty.PartyStance.DEFENSIVE;
+        party.stance = stance;
+        companionSystem.refresh(party, playerState.reputation, clock.getWorldMinute());
+        refreshSnapshot();
+        postInfo("Party stance: " + stance.label + " · travel x"
+                + String.format(java.util.Locale.ROOT, "%.2f", stance.travelSpeedMultiplier)
+                + " · hostile contact x"
+                + String.format(java.util.Locale.ROOT, "%.2f", stance.encounterRadiusMultiplier));
+        return new CommandResult(true, "STANCE_SET",
+                "The party travels in a " + stance.label.toLowerCase(java.util.Locale.ROOT) + " stance.");
+    }
+
+    /**
+     * Makes camp in the field: eight hours pass, wounds mend, companions talk,
+     * and the party risks a night ambush depending on its stance.
+     */
+    public CommandResult makeCamp() {
+        long minute = clock.getWorldMinute();
+        CommandResult blocked = captivityBlock(minute);
+        if (blocked != null) return blocked;
+        if (playerState.isTraveling()) {
+            return CommandResult.rejected("TRAVELING",
+                    "Stop travelling before making camp (press X).");
+        }
+        if (playerState.atSettlement) {
+            return CommandResult.rejected("AT_SETTLEMENT",
+                    "You are already inside a settlement; rest at the inn instead.");
+        }
+        WorldParty party = world.parties.get(playerState.partyId);
+        Person player = world.people.get(playerState.personId);
+        if (party == null || player == null) {
+            return CommandResult.rejected("INVALID_STATE", "There is nobody to make camp");
+        }
+        boolean paused = clock.isPaused();
+        clock.setPaused(false);
+        simulation.advanceMinutes(8L * 60L);
+        clock.setPaused(paused);
+
+        player.health.healthLevel = Math.min(100.0, player.health.healthLevel + 25.0);
+        player.health.clamp();
+        if (player.health.healthLevel >= 70.0) {
+            player.health.wounded = false;
+            player.health.injured = false;
+            player.health.injurySeverity = Math.min(player.health.injurySeverity, 10.0);
+        }
+        for (Long memberId : party.memberPersonIds) {
+            Person companion = world.people.get(memberId);
+            if (companion == null || companion.id == player.id) continue;
+            companion.health.healthLevel = Math.min(100.0, companion.health.healthLevel + 20.0);
+            companion.health.clamp();
+            companion.needs.foodSecurity = Math.min(1.0, companion.needs.foodSecurity + 0.15);
+        }
+        party.lastCampMinute = clock.getWorldMinute();
+        companionSystem.onCamp(party, minute);
+        companionSystem.refresh(party, playerState.reputation, clock.getWorldMinute());
+
+        double risk = 0.10 * party.stance.encounterRadiusMultiplier;
+        boolean ambushed = simulation.getContext().getRandom("DEFAULT").nextDouble() < risk;
+        refreshSnapshot();
+        if (ambushed) {
+            woundPlayer(player, Math.max(5.0, player.health.healthLevel - 20.0));
+            long stolen = takeCoins(party, 0.08);
+            postWarning("Ambush at camp! You drive the raiders off, but take a wound"
+                    + (stolen > 0 ? " and lose " + stolen + "c." : "."));
+            return new CommandResult(true, "CAMP_AMBUSHED",
+                    "You are ambushed while camped, but survive. Health "
+                            + Math.round(player.health.healthLevel) + "%.");
+        }
+        postSuccess("Camp made for 8 hours. Health " + Math.round(player.health.healthLevel)
+                + "% · morale " + party.morale + "%.");
+        if (party.stance == WorldParty.PartyStance.AGGRESSIVE) {
+            postInfo("Aggressive stance keeps the camp dangerous: watch for hostile armies.");
+        }
+        return new CommandResult(true, "CAMPED",
+                "You make camp for eight hours. Health " + Math.round(player.health.healthLevel)
+                        + "%, party morale " + party.morale + "%.");
+    }
+
+    /** Gambles a stake at the local tavern. Even odds with a small house edge. */
+    public CommandResult gamble(int stake) {
+        long minute = clock.getWorldMinute();
+        CommandResult blocked = settlementPresenceBlock(minute);
+        if (blocked != null) return blocked;
+        Household household = world.households.get(playerState.householdId);
+        WorldParty party = world.parties.get(playerState.partyId);
+        if (household == null || party == null) {
+            return CommandResult.rejected("INVALID_STATE", "There is no purse to gamble");
+        }
+        int wager = Math.max(1, Math.min(500, stake));
+        if (household.account.copperCoins < wager) {
+            return CommandResult.rejected("CANNOT_AFFORD",
+                    "You need " + wager + "c to gamble (have " + household.account.copperCoins + "c)");
+        }
+        boolean paused = clock.isPaused();
+        clock.setPaused(false);
+        simulation.advanceMinutes(60);
+        clock.setPaused(paused);
+
+        household.account.subtract(wager);
+        boolean win = simulation.getContext().getRandom("DEFAULT").nextDouble() < 0.45;
+        long winnings = win ? wager * 2L : 0L;
+        if (winnings > 0) household.account.add(winnings);
+        if (win) party.morale = Math.min(100, party.morale + 2);
+        else party.morale = Math.max(0, party.morale - 1);
+        refreshSnapshot();
+        if (win) {
+            postSuccess("You win " + (winnings - wager) + "c at the tavern (stake " + wager + "c).");
+            return new CommandResult(true, "GAMBLED_WON",
+                    "You win " + (winnings - wager) + "c. Purse: " + household.account.copperCoins + "c.");
+        }
+        postWarning("You lose your " + wager + "c stake at the tavern.");
+        return new CommandResult(true, "GAMBLED_LOST",
+                "You lose " + wager + "c. Purse: " + household.account.copperCoins + "c.");
+    }
+
+    /** Steps into the settlement fight pit for coin, reputation and a rough lesson. */
+    public CommandResult pitFight() {
+        long minute = clock.getWorldMinute();
+        CommandResult blocked = settlementPresenceBlock(minute);
+        if (blocked != null) return blocked;
+        Person player = world.people.get(playerState.personId);
+        Household household = world.households.get(playerState.householdId);
+        if (player == null || household == null) {
+            return CommandResult.rejected("INVALID_STATE", "The pit has no challenger");
+        }
+        if (player.health.healthLevel < 30.0) {
+            return CommandResult.rejected("TOO_WOUNDED",
+                    "You are too wounded to fight in the pit (health "
+                            + Math.round(player.health.healthLevel) + "%).");
+        }
+        boolean paused = clock.isPaused();
+        clock.setPaused(false);
+        simulation.advanceMinutes(2L * 60L);
+        clock.setPaused(paused);
+
+        double chance = Math.min(0.85, 0.45 + player.skills.martial / 250.0
+                + player.militaryExperience / 500.0);
+        SeededRandom random = simulation.getContext().getRandom("DEFAULT");
+        boolean win = random.nextDouble() < chance;
+        refreshSnapshot();
+        if (win) {
+            long purse = 35L + random.nextInt(26);
+            household.account.add(purse);
+            player.skills.martial = Math.min(100, player.skills.martial + 1);
+            player.militaryExperience = Math.min(100.0, player.militaryExperience + 2.0);
+            playerState.changeSettlementReputation(playerState.currentSettlementId, 1);
+            postSuccess("You win the pit fight: +" + purse + "c, +1 martial, local reputation.");
+            return new CommandResult(true, "PIT_WON",
+                    "You win " + purse + "c and the crowd's respect.");
+        }
+        woundPlayer(player, Math.max(5.0, player.health.healthLevel - 22.0));
+        postWarning("You lose the pit fight and limp out with a wound (health "
+                + Math.round(player.health.healthLevel) + "%).");
+        return new CommandResult(true, "PIT_LOST",
+                "You lose the bout and take a wound. Health "
+                        + Math.round(player.health.healthLevel) + "%.");
+    }
+
+    /** Donates coin to the local temple for reputation and companion goodwill. */
+    public CommandResult donateToTemple(long coins) {
+        long minute = clock.getWorldMinute();
+        CommandResult blocked = settlementPresenceBlock(minute);
+        if (blocked != null) return blocked;
+        Household household = world.households.get(playerState.householdId);
+        WorldParty party = world.parties.get(playerState.partyId);
+        if (household == null || party == null) {
+            return CommandResult.rejected("INVALID_STATE", "The temple cannot accept this gift");
+        }
+        long gift = Math.max(1L, Math.min(500L, coins));
+        if (household.account.copperCoins < gift) {
+            return CommandResult.rejected("CANNOT_AFFORD",
+                    "You need " + gift + "c to donate (have " + household.account.copperCoins + "c)");
+        }
+        Settlement settlement = world.geography.getSettlement(playerState.currentSettlementId);
+        if (settlement != null && settlement.treasury != null) settlement.treasury.add(gift);
+        household.account.subtract(gift);
+        int reputation = (int) Math.max(1L, gift / 6L);
+        playerState.changeSettlementReputation(playerState.currentSettlementId, reputation);
+        for (Long memberId : party.memberPersonIds) {
+            Person companion = world.people.get(memberId);
+            if (companion != null && companion.isCompanion()
+                    && companion.companionTrait == Person.CompanionTrait.KIND) {
+                companion.loyalty = Math.min(100, companion.loyalty + 2);
+            }
+        }
+        companionSystem.refresh(party, playerState.reputation, minute);
+        refreshSnapshot();
+        postSuccess("Donated " + gift + "c to the temple (+" + reputation + " local reputation).");
+        return new CommandResult(true, "DONATED",
+                "The temple thanks you for " + gift + "c. Local reputation +" + reputation + ".");
+    }
+
+    /** Spends an hour in the market listening for useful news. */
+    public CommandResult gatherRumors() {
+        long minute = clock.getWorldMinute();
+        CommandResult blocked = settlementPresenceBlock(minute);
+        if (blocked != null) return blocked;
+        Household household = world.households.get(playerState.householdId);
+        WorldParty party = world.parties.get(playerState.partyId);
+        if (household == null || party == null) {
+            return CommandResult.rejected("INVALID_STATE", "There is nobody to trade rumours");
+        }
+        long cost = 2L;
+        if (household.account.copperCoins < cost) {
+            return CommandResult.rejected("CANNOT_AFFORD",
+                    "Rumours cost " + cost + "c and you have " + household.account.copperCoins + "c");
+        }
+        household.account.subtract(cost);
+        boolean paused = clock.isPaused();
+        clock.setPaused(false);
+        simulation.advanceMinutes(60L);
+        clock.setPaused(paused);
+
+        StringBuilder report = new StringBuilder("Rumours: ");
+        WorldPosition position = party.position;
+        Army nearestHostile = null;
+        int nearestHostileStrength = 0;
+        double nearestDistance = Double.POSITIVE_INFINITY;
+        Realm playerRealm = effectivePlayerRealm();
+        for (Army army : world.armies.values()) {
+            if (army.state == Army.ArmyState.DISBANDED || army.playerCommanded
+                    || army.position == null || position == null) continue;
+            if (playerRealm != null && army.realmId == playerRealm.id) continue;
+            double distance = Math.hypot(army.position.x - position.x, army.position.y - position.y);
+            if (distance < nearestDistance) {
+                nearestHostile = army;
+                nearestDistance = distance;
+                int strength = 0;
+                for (Long regimentId : army.regimentIds) {
+                    world.military.Regiment regiment = world.regiments.get(regimentId);
+                    if (regiment != null) strength += regiment.livingStrength(world);
+                }
+                nearestHostileStrength = strength;
+            }
+        }
+        if (nearestHostile != null) {
+            report.append("a hostile force of ").append(nearestHostileStrength)
+                    .append(" is about ").append(Math.round(nearestDistance))
+                    .append(" map units away. ");
+        } else {
+            report.append("no hostile army is close. ");
+        }
+        int activeWars = 0;
+        for (War war : world.wars.values()) if (war.state == War.WarState.ACTIVE) activeWars++;
+        report.append(activeWars).append(activeWars == 1 ? " war is active. " : " wars are active. ");
+        Contract urgent = null;
+        for (Contract contract : world.contracts.values()) {
+            if (contract.status != Contract.ContractStatus.OPEN) continue;
+            if (urgent == null || contract.urgency > urgent.urgency) urgent = contract;
+        }
+        if (urgent != null) {
+            report.append("The most urgent notice is ").append(urgent.type.name().replace('_', ' '))
+                    .append(" for ").append(urgent.rewardCoins).append("c; ")
+                    .append(urgent.issueReason).append(".");
+        } else {
+            report.append("No open notices remain.");
+        }
+        refreshSnapshot();
+        postEvent(report.toString());
+        return new CommandResult(true, "RUMOURS", report.toString());
+    }
+
+    /** Removes a companion from the party; their progression is retained if re-recruited. */
+    public CommandResult dismissCompanion(long personId) {
+        WorldParty party = world.parties.get(playerState.partyId);
+        Person companion = world.people.get(personId);
+        if (party == null || companion == null) {
+            return CommandResult.rejected("INVALID_PERSON", "Companion not found");
+        }
+        if (companion.id == playerState.personId) {
+            return CommandResult.rejected("INVALID_PERSON", "You cannot dismiss yourself");
+        }
+        if (!party.memberPersonIds.remove(Long.valueOf(personId))) {
+            return CommandResult.rejected("NOT_IN_PARTY", "That person is not in your party");
+        }
+        long minute = clock.getWorldMinute();
+        companion.travelingPartyId = null;
+        companion.currentSettlementId = playerState.atSettlement
+                ? playerState.currentSettlementId : null;
+        companion.currentActivity = PersonActivity.IDLE;
+        companion.rememberPlayerInteraction(-5, "You dismissed them from the party", minute);
+        companion.rememberLifeEvent("Left an adventuring party", minute);
+        companionSystem.refresh(party, playerState.reputation, minute);
+        refreshSnapshot();
+        postInfo(companion.givenName + " leaves the party. Their personal goal is kept if you meet again.");
+        return new CommandResult(true, "DISMISSED",
+                companion.givenName + " leaves the party.");
     }
 
     /** Returns dialogue derived from the person's current schedule, needs, and personality. */
-    public CommandResult talkToPerson(long personId) {
-        Person person = world.people.get(personId);
+    public CommandResult talkToPerson(long personId) {        Person person = world.people.get(personId);
         if (!isPersonPresent(person)) {
             return CommandResult.rejected("NOT_PRESENT", "That person is no longer nearby");
         }
@@ -866,11 +1255,20 @@ public final class CampaignSession {
         String memory = person.lastPlayerMemory.isBlank() ? ""
                 : " They remember: " + person.lastPlayerMemory + " (opinion "
                         + person.opinionOfPlayer + ").";
+        String companionNote = "";
+        if (person.isCompanion()) {
+            String role = person.companionRole == null ? "companion"
+                    : person.companionRole.label.toLowerCase(java.util.Locale.ROOT);
+            companionNote = " As your " + role + " (" + person.companionTrait.label
+                    .toLowerCase(java.util.Locale.ROOT) + "), loyalty " + person.loyalty
+                    + "%. Their goal: " + companionSystem.questSummary(person) + ".";
+        }
         refreshSnapshot();
         return new CommandResult(true, "CONVERSATION",
                 person.givenName + " speaks " + manner + " about " + concern
                         + ". Goal: " + readableGoal(person.currentGoal) + " — " + person.goalReason
-                        + "." + local + memory + " They return to " + activity + ".");
+                        + "." + local + memory + companionNote
+                        + " They return to " + activity + ".");
     }
 
     /** Transfers one unit of player grain to a nearby person's household. */
@@ -971,6 +1369,8 @@ public final class CampaignSession {
         }
         alignPlayerFundedCompanyWithPlayerRealm();
         refreshSnapshot();
+        String roleName = role == PlayerCampaignState.KingdomRole.MERCENARY ? "mercenary" : "lord";
+        postObjective("You have joined " + realm.name + " as a " + roleName + "!");
         return CommandResult.accepted();
     }
 
@@ -1034,6 +1434,7 @@ public final class CampaignSession {
         playerState.kingdomRole = PlayerCampaignState.KingdomRole.KING;
         alignPlayerFundedCompanyWithPlayerRealm();
         refreshSnapshot();
+        postObjective("You have been crowned ruler of " + realm.name + "!");
         return CommandResult.accepted();
     }
 
@@ -1139,6 +1540,7 @@ public final class CampaignSession {
                     .append(captor == null ? "the enemy" : captor.name).append(" for ")
                     .append(days).append(" days unless you pay ").append(ransom).append("c.");
             publish("PLAYER_CAPTURED", minute);
+            postError("You have been captured! Ransom: " + ransom + "c. Days remaining: " + days);
         } else {
             message.append(severity == DefeatSeverity.ROUTED
                     ? "You escape the field wounded and alone."
@@ -1166,6 +1568,7 @@ public final class CampaignSession {
         if (settlement != null) settlement.treasury.add(playerState.ransomCoins);
         releaseFromCaptivity(minute);
         refreshSnapshot();
+        postSuccess("Ransom paid! You are free.");
         return new CommandResult(true, "RANSOM_PAID", "You pay the ransom and walk free.");
     }
 
@@ -1175,6 +1578,7 @@ public final class CampaignSession {
         if (minute < playerState.captiveUntilMinute) return;
         releaseFromCaptivity(minute);
         publish("PLAYER_RELEASED", minute);
+        postInfo("Your captivity has ended. You are free.");
     }
 
     private void releaseFromCaptivity(long minute) {
@@ -1235,6 +1639,7 @@ public final class CampaignSession {
             player.health.injurySeverity = Math.min(player.health.injurySeverity, 10.0);
         }
         refreshSnapshot();
+        postSuccess("Rested " + (nights * 8) + " hours for " + cost + "c. Health " + Math.round(player.health.healthLevel) + "%.");
         return new CommandResult(true, "RESTED", "You rest " + (nights * 8) + " hours for " + cost
                 + "c. Health " + Math.round(player.health.healthLevel) + "%.");
     }
@@ -2202,6 +2607,10 @@ public final class CampaignSession {
                 : Math.min(30L, lossesInflicted * 2L);
         WorldParty party = world.parties.get(playerState.partyId);
         if (party != null && salvageCoins > 0L) party.money.add(salvageCoins);
+        if (playerHeldField && party != null) {
+            companionSystem.onBattleWon(party, clock.getWorldMinute());
+            companionSystem.refresh(party, playerState.reputation, clock.getWorldMinute());
+        }
 
         Person adventurer = world.people.get(playerState.personId);
         if (adventurer != null) {
@@ -2544,6 +2953,25 @@ public final class CampaignSession {
         world.indexes.rebuild(world, clock.getWorldMinute());
         world.geography.getSpatialIndex().rebuildSettlements(world.geography.getSettlements().values());
         world.geography.getSpatialIndex().rebuildDynamic(world);
+        companionHandledContracts.clear();
+        for (Contract contract : world.contracts.values()) {
+            if (contract.status == Contract.ContractStatus.COMPLETED) {
+                companionHandledContracts.add(contract.id);
+            }
+        }
+        WorldParty playerParty = world.parties.get(playerState.partyId);
+        if (playerParty != null) {
+            // v6 saves recruited party members before specialties existed; give
+            // them a role and personal goal instead of silently ignoring them.
+            for (Long memberId : playerParty.memberPersonIds) {
+                if (memberId == null || memberId == playerState.personId) continue;
+                Person member = world.people.get(memberId);
+                if (member != null && member.alive && !member.isCompanion()) {
+                    companionSystem.initializeCompanion(member, playerParty, clock.getWorldMinute());
+                }
+            }
+        }
+        companionSystem.refresh(playerParty, playerState.reputation, clock.getWorldMinute());
         new WorldInvariantValidator().validate(world).throwIfInvalid();
         refreshSnapshot();
     }
@@ -2554,5 +2982,120 @@ public final class CampaignSession {
         alignPlayerFundedCompanyWithPlayerRealm();
         snapshot = CampaignSnapshot.capture(simulation);
         lastSnapshotMinute = clock.getWorldMinute();
+    }
+
+    /**
+     * Estimates the outcome of a battle between the player's commanded army (or party)
+     * and a target army. Returns a prediction with win probability and assessment.
+     */
+    public BattlePrediction estimateBattleOutcome(long targetArmyId) {
+        Army defender = world.armies.get(targetArmyId);
+        if (defender == null || defender.state == Army.ArmyState.DISBANDED) {
+            return new BattlePrediction(0, targetArmyId, 0, 0, 0, 0, 0, 0, 0, 0, 1.0, 1.0, 0.0,
+                    "Target army not found or disbanded.");
+        }
+
+        // Determine attacker: commanded army if present, otherwise party projection
+        Army attacker = commandedArmy();
+        boolean usingParty = false;
+        int attackerStrength = 0;
+        double attackerMorale = 50.0;
+        double attackerFatigue = 0.0;
+        int attackerGrain = 0;
+
+        if (attacker != null && isCommandedArmyWithPlayer(attacker, null)) {
+            // Use commanded army stats
+            for (Long regimentId : attacker.regimentIds) {
+                world.military.Regiment regiment = world.regiments.get(regimentId);
+                if (regiment != null) attackerStrength += regiment.livingStrength(world);
+            }
+            attackerMorale = attacker.morale;
+            attackerFatigue = attacker.fatigue;
+            attackerGrain = attacker.supplies.getQuantity(GoodType.GRAIN);
+        } else {
+            // Project from party members
+            usingParty = true;
+            WorldParty party = world.parties.get(playerState.partyId);
+            if (party != null) {
+                for (Long memberId : party.memberPersonIds) {
+                    Person p = world.people.get(memberId);
+                    if (p != null && p.alive && p.health != null && p.health.healthLevel > 0) {
+                        attackerStrength += 1; // Each companion counts as ~1 strength
+                    }
+                }
+                // Player counts as 3-5 strength depending on health
+                Person player = world.people.get(playerState.personId);
+                if (player != null && player.alive && player.health != null) {
+                    attackerStrength += Math.max(3, (int) (5 * player.health.healthLevel / 100.0));
+                }
+            }
+            attackerMorale = 60.0; // Party has good morale
+            attackerFatigue = 10.0;
+            attackerGrain = playerState.cargo.getQuantity(GoodType.GRAIN);
+        }
+
+        // Defender stats
+        int defenderStrength = 0;
+        for (Long regimentId : defender.regimentIds) {
+            world.military.Regiment regiment = world.regiments.get(regimentId);
+            if (regiment != null) defenderStrength += regiment.livingStrength(world);
+        }
+        double defenderMorale = defender.morale;
+        double defenderFatigue = defender.fatigue;
+        int defenderGrain = defender.supplies.getQuantity(GoodType.GRAIN);
+
+        // Terrain modifier based on defender's province
+        double terrainModifier = 1.0;
+        Settlement defSettlement = defender.currentSettlementId != 0
+                ? world.geography.getSettlement(defender.currentSettlementId) : null;
+        if (defSettlement != null) {
+            world.geography.Province prov = world.geography.getProvince(defSettlement.provinceId);
+            if (prov != null && prov.terrain != null) {
+                terrainModifier = switch (prov.terrain) {
+                    case MOUNTAINS -> 1.4;
+                    case HILLS -> 1.2;
+                    case FORESTS -> 1.1;
+                    case SWAMP -> 1.15;
+                    case DESERT -> 1.05;
+                    default -> 1.0;
+                };
+            }
+        }
+
+        // Supply modifier
+        double supplyModifier = 1.0;
+        if (attackerGrain <= 0) supplyModifier *= 0.7;
+        else if (attackerGrain < attackerStrength * 2) supplyModifier *= 0.9;
+        if (defenderGrain <= 0) supplyModifier *= 1.3; // Defender disadvantage
+        else if (defenderGrain < defenderStrength * 2) supplyModifier *= 1.1;
+
+        // Effective strength calculation
+        double effAttacker = attackerStrength * (attackerMorale / 100.0) * (1.0 - attackerFatigue / 200.0) * terrainModifier * supplyModifier;
+        double effDefender = defenderStrength * (defenderMorale / 100.0) * (1.0 - defenderFatigue / 200.0);
+
+        // Win probability (logistic curve)
+        double ratio = effAttacker / Math.max(1.0, effDefender);
+        double winProbability = 1.0 / (1.0 + Math.exp(-1.5 * (ratio - 1.0)));
+
+        // Assessment text
+        String assessment;
+        if (winProbability >= 0.85) assessment = "Decisive victory likely";
+        else if (winProbability >= 0.65) assessment = "Favorable engagement";
+        else if (winProbability >= 0.45) assessment = "Evenly matched — could go either way";
+        else if (winProbability >= 0.25) assessment = "Unfavorable — consider reinforcements";
+        else assessment = "High risk of defeat";
+
+        if (usingParty) {
+            assessment += " (fighting with party, no commanded army)";
+        }
+
+        return new BattlePrediction(
+                attacker != null ? attacker.id : 0, targetArmyId,
+                attackerStrength, defenderStrength,
+                attackerMorale, defenderMorale,
+                attackerFatigue, defenderFatigue,
+                attackerGrain, defenderGrain,
+                terrainModifier, supplyModifier,
+                winProbability, assessment);
     }
 }

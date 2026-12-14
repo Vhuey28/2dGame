@@ -442,7 +442,7 @@ class LivingWorldPassTest {
     }
 
     @Test
-    void saveVersionSixPersistsContractReasonsAndSparsePlayerMemoriesAndRebuildsPlans(
+    void saveVersionSevenPersistsContractReasonsSparsePlayerMemoriesAndRebuildsPlans(
             @TempDir Path directory) throws Exception {
         CampaignSession session = new CampaignSession(20261028L);
         WorldState world = session.getWorld();
@@ -460,7 +460,7 @@ class LivingWorldPassTest {
         CampaignSaveCodec.save(session, save);
         try (DataInputStream in = new DataInputStream(Files.newInputStream(save))) {
             in.readInt();
-            assertEquals(6, in.readInt());
+            assertEquals(7, in.readInt());
         }
 
         CampaignSession loaded = CampaignSaveCodec.load(save);

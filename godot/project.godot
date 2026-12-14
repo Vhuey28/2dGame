@@ -1,0 +1,51 @@
+; Engine configuration file.
+; It's best edited using the editor UI and not directly,
+; since the parameters that go here are not all obvious.
+;
+; Format:
+;   [section] ; section goes between []
+;   param=value ; assign values to parameters
+
+config_version=5
+
+[application]
+
+config/name="Chronicle Conquest"
+config/description="A tactical action-RPG with sandbox skirmishes, survival waves and a living campaign map."
+run/main_scene="res://scenes/main.tscn"
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[audio]
+
+buses/default_bus_layout=""
+
+[autoload]
+
+Config="*res://scripts/autoload/config.gd"
+Assets="*res://scripts/autoload/assets.gd"
+Bindings="*res://scripts/autoload/bindings.gd"
+SandboxHost="*res://scripts/autoload/sandbox_host.gd"
+
+[debug]
+
+gdscript/warnings/treat_warnings_as_errors=false
+
+[display]
+
+window/size/viewport_width=768
+window/size/viewport_height=576
+window/size/window_width_override=1152
+window/size/window_height_override=864
+window/stretch/mode="canvas_items"
+window/handheld/orientation=1
+
+[physics]
+
+2d/default_gravity=0.0
+
+[rendering]
+
+textures/canvas_textures/default_texture_filter=0
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+environment/defaults/default_clear_color=Color(0.04, 0.06, 0.08, 1)

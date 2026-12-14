@@ -1,0 +1,65 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"title": "Chronicle Conquest phase 2 catalog",
+	"type": "object",
+	"required": ["id", "category", "cultures", "troop_types", "item_types"],
+	"properties": {
+		"id": {"type": "string", "pattern": "^catalog\\.[a-z0-9_]+$"},
+		"category": {"const": "catalogs"},
+		"name": {"type": "string"},
+		"cultures": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["id", "name", "troop_type_ids", "item_type_ids"],
+				"properties": {
+					"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+					"name": {"type": "string"},
+					"troop_type_ids": {"type": "array", "items": {"type": "string"}},
+					"item_type_ids": {"type": "array", "items": {"type": "string"}}
+				},
+				"additionalProperties": false
+			}
+		},
+		"troop_types": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["id", "name", "culture", "tier", "base_wage", "recruit_cost", "power", "upgrade_targets", "upgrade_xp", "upgrade_cost"],
+				"properties": {
+					"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+					"name": {"type": "string"},
+					"culture": {"type": "string"},
+					"tier": {"type": "integer", "minimum": 1, "maximum": 6},
+					"is_mounted": {"type": "boolean"},
+					"is_ranged": {"type": "boolean"},
+					"base_wage": {"type": "integer", "minimum": 0},
+					"recruit_cost": {"type": "integer", "minimum": 0},
+					"power": {"type": "number", "minimum": 0},
+					"upgrade_targets": {"type": "array", "items": {"type": "string"}},
+					"upgrade_xp": {"type": "integer", "minimum": 0},
+					"upgrade_cost": {"type": "integer", "minimum": 0}
+				},
+				"additionalProperties": false
+			}
+		},
+		"item_types": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["id", "name", "category", "base_value", "weight", "food_value", "perishable"],
+				"properties": {
+					"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+					"name": {"type": "string"},
+					"category": {"enum": ["FOOD", "GOODS", "EQUIPMENT", "LIVESTOCK"]},
+					"base_value": {"type": "number", "minimum": 0},
+					"weight": {"type": "number", "minimum": 0},
+					"food_value": {"type": "number", "minimum": 0},
+					"perishable": {"type": "boolean"}
+				},
+				"additionalProperties": false
+			}
+		}
+	},
+	"additionalProperties": false
+}

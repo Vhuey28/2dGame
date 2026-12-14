@@ -1,0 +1,6 @@
+{
+  "dependencies": {
+    "canvas": "^3.2.3",
+    "pixelfx": "github:patch-gg/pixelfx"
+  }
+}

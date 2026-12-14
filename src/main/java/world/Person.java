@@ -1,5 +1,8 @@
 package world;
 
+import java.util.HashMap;
+import java.util.Map;
+
 import world.geography.WorldPosition;
 
 /**
@@ -58,6 +61,23 @@ public final class Person {
     /** Most recent consequential non-player event in this person's life. */
     public String lastLifeEvent = "";
     public long lastLifeEventMinute = Long.MIN_VALUE;
+
+    // --- Adventuring companion state -------------------------------------
+    // These fields are only meaningful while the person travels in the
+    // player's party. They are persisted with the campaign save.
+
+    /** Combat/social specialty assigned when the person joins the party. */
+    public CompanionRole companionRole = CompanionRole.NONE;
+    /** Behavioural flavour derived from the person's personality. */
+    public CompanionTrait companionTrait = CompanionTrait.STEADY;
+    /** 0-100: how committed the companion is to the adventurer. */
+    public int loyalty = 50;
+    /** Progress toward the next companion level (100 xp per level). */
+    public int companionXp = 0;
+    /** Mutual opinions between companions: other person id -> -100..100. */
+    public final Map<Long, Integer> companionOpinions = new HashMap<>();
+    /** The companion's personal goal, advanced by shared adventuring. */
+    public CompanionQuest companionQuest = new CompanionQuest();
 
     /** WorldPosition when traveling on strategic map */
     public WorldPosition position;
@@ -124,6 +144,24 @@ public final class Person {
         return deathMinute;
     }
 
+    /** True once this person has been recruited into an adventuring party. */
+    public boolean isCompanion() {
+        return companionRole != null && companionRole != CompanionRole.NONE;
+    }
+
+    public int companionLevel() {
+        return 1 + Math.max(0, companionXp) / 100;
+    }
+
+    /** This companion's current opinion of another party member, defaulting to neutral. */
+    public int opinionOfCompanion(long otherPersonId) {
+        return companionOpinions.getOrDefault(otherPersonId, 0);
+    }
+
+    public void setOpinionOfCompanion(long otherPersonId, int value) {
+        companionOpinions.put(otherPersonId, Math.max(-100, Math.min(100, value)));
+    }
+
     @Override
     public String toString() {
         return String.format("Person[id=%d, %s %s, alive=%b]", id, givenName, familyName, alive);
@@ -145,4 +183,57 @@ public final class Person {
     public enum DeathCause { OLD_AGE, DISEASE, STARVATION, WAR, ACCIDENT, OTHER }
 
     public DeathCause deathCause;
+
+    /** Adventuring specialty. Assigned deterministically from skills when recruited. */
+    public enum CompanionRole {
+        NONE("None"),
+        WARRIOR("Warrior"),
+        RANGER("Ranger"),
+        SCHOLAR("Scholar"),
+        DIPLOMAT("Diplomat"),
+        ROGUE("Rogue");
+
+        public final String label;
+
+        CompanionRole(String label) {
+            this.label = label;
+        }
+    }
+
+    /** A short behavioural descriptor shown in the party panel. */
+    public enum CompanionTrait {
+        STEADY("Steady"),
+        BOLD("Bold"),
+        CAUTIOUS("Cautious"),
+        KIND("Kind"),
+        AMBITIOUS("Ambitious");
+
+        public final String label;
+
+        CompanionTrait(String label) {
+            this.label = label;
+        }
+    }
+
+    /** The kind of personal goal a companion brings into the party. */
+    public enum CompanionQuestType {
+        NONE,
+        WIN_BATTLES,
+        COMPLETE_CONTRACTS,
+        VISIT_SETTLEMENTS,
+        EARN_REPUTATION,
+        CAMP_TOGETHER
+    }
+
+    /** A companion's personal ambition, tracked alongside the player's objectives. */
+    public static final class CompanionQuest {
+        public CompanionQuestType type = CompanionQuestType.NONE;
+        public String description = "";
+        public int progress = 0;
+        public int goal = 1;
+        public boolean completed = false;
+        public long startedMinute = Long.MIN_VALUE;
+        /** Last settlement counted for visit quests, to prevent farming one town. */
+        public Long lastSettlementId;
+    }
 }

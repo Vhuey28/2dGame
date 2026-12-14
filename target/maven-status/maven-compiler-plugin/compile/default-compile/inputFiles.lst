@@ -1,5 +1,6 @@
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/entity/AStarPathfinder.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/entity/AreaEffect.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/entity/BattlefieldRules.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/entity/DefendBox.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/entity/Enemy.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/entity/Entity.java
@@ -22,6 +23,8 @@
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/kingdom/Territory.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/kingdom/War.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/my2Dgame/BindingManager.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/my2Dgame/CampaignMapCamera.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/my2Dgame/CampaignTextLayout.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/my2Dgame/ControllerHandler.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/my2Dgame/GameConfig.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/my2Dgame/GamePanel.java
@@ -35,10 +38,12 @@
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/tile/TmxMapLoader.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/tile/tileManager.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/Army.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/BattlePrediction.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/CampaignSession.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/CampaignSnapshot.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/Caravan.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/CheatService.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/CompanionSystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/Contract.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/ContractSystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/CrimeIncident.java
@@ -51,6 +56,7 @@
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/LocalPlayerState.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/Person.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/PersonActivity.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/PersonGoalSystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/PersonNeeds.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/PersonSkills.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/Personality.java
@@ -59,6 +65,8 @@
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/ScaleBudgets.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/ScheduleSystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/SeededRandom.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/SettlementPressure.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/SettlementPressureSystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/SimulationContext.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/SimulationProfile.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/SoakRunner.java
@@ -126,6 +134,7 @@
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/military/WarSystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/politics/Claim.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/politics/Government.java
+/Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/politics/KingdomStrategySystem.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/politics/Office.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/politics/PoliticalFaction.java
 /Users/vaughnhuey/Homework/code/2dGame/src/main/java/world/politics/PoliticsSystem.java

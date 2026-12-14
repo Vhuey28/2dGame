@@ -47,6 +47,8 @@ public final class CampaignSnapshot {
     public final List<EventView> recentEvents;
     /** Durable historical events for the world chronicle, newest entries retained at the end. */
     public final List<EventView> chronicleEvents;
+    /** UI toast/notification messages (info, warnings, objective updates, etc.). */
+    public final List<MessageView> messages;
     /** Active and recent wars, so the UI can explain who is fighting whom and why. */
     public final List<WarView> wars;
     /** Every siege, active first, with its breach/resolve/food/civilian progress. */
@@ -62,7 +64,7 @@ public final class CampaignSnapshot {
             List<RoadView> roads, List<CaravanView> caravans, List<ArmyView> armies,
             List<ContractView> contracts, List<PersonView> people, List<CrimeView> crimes,
             PlayerView player, List<EventView> recentEvents, List<EventView> chronicleEvents,
-            List<WarView> wars, List<SiegeView> sieges, List<TitleView> titles) {
+            List<MessageView> messages, List<WarView> wars, List<SiegeView> sieges, List<TitleView> titles) {
         this.worldMinute = worldMinute;
         this.speed = speed;
         this.paused = paused;
@@ -85,6 +87,7 @@ public final class CampaignSnapshot {
         this.player = player;
         this.recentEvents = Collections.unmodifiableList(recentEvents);
         this.chronicleEvents = Collections.unmodifiableList(chronicleEvents);
+        this.messages = Collections.unmodifiableList(messages);
         this.wars = Collections.unmodifiableList(wars);
         this.sieges = Collections.unmodifiableList(sieges);
         this.titles = Collections.unmodifiableList(titles);
@@ -95,6 +98,9 @@ public final class CampaignSnapshot {
         long minute = simulation.getClock().getWorldMinute();
         world.indexes.ensureBuilt(world, minute);
         Map<Long, SettlementPressure> pressures = SettlementPressure.evaluateAll(world, minute);
+
+        // Capture UI messages from the context queue
+        List<MessageView> messageViews = new ArrayList<>(simulation.getContext().messageQueue);
 
         int living = 0;
         for (Person person : world.people.values()) {
@@ -318,6 +324,10 @@ public final class CampaignSnapshot {
                         + contract.requiredGood + " to " + destinationName;
                 case DELIVER_MESSAGE -> "Carry the sealed message to " + destinationName;
                 case ESCORT_ROUTE -> "Travel safely from " + issuerName + " to " + destinationName;
+                case ESCORT_VIP -> "Escort a notable safely to " + destinationName;
+                case BOUNTY -> "Hunt the outlaw troubling " + destinationName;
+                case INVESTIGATE -> "Investigate the trouble in " + destinationName;
+                case MEDIATE -> "Broker peace between the factions of " + destinationName;
             };
             int carried = world.player == null || contract.requiredGood == null ? 0
                     : world.player.cargo.getQuantity(contract.requiredGood);
@@ -334,17 +344,36 @@ public final class CampaignSnapshot {
         contractViews.sort(Comparator.comparingLong(view -> view.id));
 
         List<PersonView> personViews = new ArrayList<>();
+        WorldParty viewParty = world.player == null ? null : world.parties.get(world.player.partyId);
         for (Person person : world.people.values()) {
             if (!person.alive) continue;
             Household personHousehold = person.householdId == null
                     ? null : world.households.get(person.householdId);
+            int averageBond = 50;
+            if (person.isCompanion() && viewParty != null) {
+                int total = 0;
+                int count = 0;
+                for (Long memberId : viewParty.memberPersonIds) {
+                    if (memberId == null || memberId == person.id) continue;
+                    Person member = world.people.get(memberId);
+                    if (member == null || !member.isCompanion()) continue;
+                    total += person.opinionOfCompanion(member.id);
+                    count++;
+                }
+                if (count > 0) averageBond = Math.max(0, Math.min(100, total / count));
+            }
             personViews.add(new PersonView(person.id, person.givenName + " " + person.familyName,
                     person.currentSettlementId, person.type.toString(), person.currentActivity.toString(),
                     person.employerId, person.travelingPartyId, person.currentGoal.toString(),
                     person.goalReason, person.goalUrgency, person.opinionOfPlayer,
                     person.lastPlayerMemory, person.lastLifeEvent,
                     personHousehold == null ? SettlementPressure.clamp01(person.needs.foodSecurity)
-                            : SettlementPressure.clamp01(personHousehold.foodSecurity)));
+                            : SettlementPressure.clamp01(personHousehold.foodSecurity),
+                    person.isCompanion(), person.companionRole.name(), person.companionTrait.name(),
+                    person.loyalty, person.companionLevel(), personQuestSummary(person),
+                    person.companionQuest == null ? 0 : person.companionQuest.progress,
+                    person.companionQuest == null ? 0 : person.companionQuest.goal,
+                    averageBond));
         }
         personViews.sort(Comparator.comparingLong(view -> view.id));
 
@@ -432,6 +461,22 @@ public final class CampaignSnapshot {
                             (int) Math.round(playerPerson.health.healthLevel)));
             boolean playerWounded = playerPerson != null && playerPerson.health != null
                     && playerPerson.health.wounded;
+            int companionCount = 0;
+            int loyaltyTotal = 0;
+            if (playerParty != null) {
+                for (Long memberId : playerParty.memberPersonIds) {
+                    Person member = memberId == null ? null : world.people.get(memberId);
+                    if (member != null && member.alive && member.isCompanion()) {
+                        companionCount++;
+                        loyaltyTotal += member.loyalty;
+                    }
+                }
+            }
+            int averageLoyalty = companionCount == 0 ? 0 : loyaltyTotal / companionCount;
+            boolean canCamp = !world.player.atSettlement && !world.player.isTraveling()
+                    && !world.player.isCaptiveAt(minute);
+            WorldParty.PartyStance stance = playerParty == null
+                    ? WorldParty.PartyStance.DEFENSIVE : playerParty.stance;
             playerView = new PlayerView(world.player.currentSettlementId, coins,
                     world.player.cargo.getQuantity(GoodType.GRAIN),
                     world.player.cargo.getQuantity(GoodType.VEGETABLES),
@@ -449,7 +494,11 @@ public final class CampaignSnapshot {
                     world.player.atSettlement && !world.player.isTraveling(),
                     nearestSettlement == null ? null : nearestSettlement.name,
                     travelSpeedDisplay, playerTravelEtaMinutes(world),
-                    playerHealthPercent, playerHasHealthToFight, playerWounded);
+                    playerHealthPercent, playerHasHealthToFight, playerWounded,
+                    world.player.currentObjective == null ? "NONE" : world.player.currentObjective.name(),
+                    world.player.objectiveProgress, world.player.objectiveCompleted,
+                    stance.name(), playerParty == null ? 60 : playerParty.morale,
+                    companionCount, averageLoyalty, canCamp, stance.encounterRadiusMultiplier);
         }
 
         List<EventView> eventViews = new ArrayList<>();
@@ -587,7 +636,7 @@ public final class CampaignSnapshot {
                 armyViews.size(), world.caravans.size(), activeWars, activeTreaties, activeSieges, averageFood,
                 realmViews, settlementViews, roadViews, caravanViews, armyViews,
                 contractViews, personViews, crimeViews, playerView, eventViews, chronicleViews,
-                warViews, siegeViews, titleViews);
+                messageViews, warViews, siegeViews, titleViews);
     }
 
     private static long daysSince(long startMinute, long currentMinute) {
@@ -600,6 +649,18 @@ public final class CampaignSnapshot {
         return person == null ? "Person #" + personId
                 : ((person.givenName == null ? "" : person.givenName) + " "
                         + (person.familyName == null ? "" : person.familyName)).trim();
+    }
+
+    private static String personQuestSummary(Person person) {
+        Person.CompanionQuest quest = person == null ? null : person.companionQuest;
+        if (!person.isCompanion() || quest == null
+                || quest.type == Person.CompanionQuestType.NONE
+                || quest.description == null || quest.description.isBlank()) {
+            return "No personal goal";
+        }
+        if (quest.completed) return quest.description + " ✓";
+        return quest.description + " (" + Math.min(quest.progress, quest.goal)
+                + "/" + quest.goal + ")";
     }
 
     private static String warPhase(WorldState world, War war) {
@@ -1043,6 +1104,18 @@ public final class CampaignSnapshot {
         public final int healthPercent;
         public final boolean hasHealthToFight;
         public final boolean wounded;
+        /** Campaign objective tier, its 0-1 progress, and completion flag. */
+        public final String objective;
+        public final double objectiveProgress;
+        public final boolean objectiveCompleted;
+        /** Party travel doctrine and aggregate morale. */
+        public final String partyStance;
+        public final int partyMorale;
+        public final int companionCount;
+        public final int averageLoyalty;
+        public final boolean canCamp;
+        /** Multiplier applied to the hostile-contact radius for the current stance. */
+        public final double encounterRadiusMultiplier;
 
         public boolean isCaptive() {
             return captiveDaysRemaining > 0;
@@ -1062,7 +1135,10 @@ public final class CampaignSnapshot {
                 String travelDestinationName, double travelDestinationWorldX,
                 double travelDestinationWorldY, boolean atSettlement, String nearestSettlementName,
                 double travelSpeedPerHour, long travelEtaMinutes,
-                int healthPercent, boolean hasHealthToFight, boolean wounded) {
+                int healthPercent, boolean hasHealthToFight, boolean wounded,
+                String objective, double objectiveProgress, boolean objectiveCompleted,
+                String partyStance, int partyMorale, int companionCount, int averageLoyalty,
+                boolean canCamp, double encounterRadiusMultiplier) {
             this.settlementId = settlementId;
             this.coins = coins;
             this.grain = grain;
@@ -1096,6 +1172,15 @@ public final class CampaignSnapshot {
             this.healthPercent = healthPercent;
             this.hasHealthToFight = hasHealthToFight;
             this.wounded = wounded;
+            this.objective = objective;
+            this.objectiveProgress = objectiveProgress;
+            this.objectiveCompleted = objectiveCompleted;
+            this.partyStance = partyStance;
+            this.partyMorale = partyMorale;
+            this.companionCount = companionCount;
+            this.averageLoyalty = averageLoyalty;
+            this.canCamp = canCamp;
+            this.encounterRadiusMultiplier = encounterRadiusMultiplier;
         }
     }
 
@@ -1114,11 +1199,23 @@ public final class CampaignSnapshot {
         public final String lastPlayerMemory;
         public final String lastLifeEvent;
         public final double householdFoodSecurity;
+        /** True while this person travels with the adventurer. */
+        public final boolean companion;
+        public final String companionRole;
+        public final String companionTrait;
+        public final int loyalty;
+        public final int companionLevel;
+        public final String questSummary;
+        public final int questProgress;
+        public final int questGoal;
+        public final int averageBond;
 
         PersonView(long id, String name, Long settlementId, String type, String activity,
                 Long employerId, Long partyId, String goal, String goalReason, int goalUrgency,
                 int opinionOfPlayer, String lastPlayerMemory, String lastLifeEvent,
-                double householdFoodSecurity) {
+                double householdFoodSecurity, boolean companion, String companionRole,
+                String companionTrait, int loyalty, int companionLevel, String questSummary,
+                int questProgress, int questGoal, int averageBond) {
             this.id = id;
             this.name = name;
             this.settlementId = settlementId;
@@ -1133,6 +1230,15 @@ public final class CampaignSnapshot {
             this.lastPlayerMemory = lastPlayerMemory;
             this.lastLifeEvent = lastLifeEvent;
             this.householdFoodSecurity = householdFoodSecurity;
+            this.companion = companion;
+            this.companionRole = companionRole;
+            this.companionTrait = companionTrait;
+            this.loyalty = loyalty;
+            this.companionLevel = companionLevel;
+            this.questSummary = questSummary;
+            this.questProgress = questProgress;
+            this.questGoal = questGoal;
+            this.averageBond = averageBond;
         }
     }
 
@@ -1305,6 +1411,25 @@ public final class CampaignSnapshot {
             this.worldMinute = worldMinute;
             this.type = type;
             this.detail = detail;
+        }
+    }
+
+    /** A UI toast/notification message with a type for styling and a TTL. */
+    public static final class MessageView {
+        public enum Type { INFO, SUCCESS, WARNING, ERROR, OBJECTIVE, EVENT }
+
+        public final long messageId;
+        public final long worldMinute;
+        public final Type type;
+        public final String text;
+        public final int ttlSeconds; // time-to-live for auto-dismiss
+
+        MessageView(long messageId, long worldMinute, Type type, String text, int ttlSeconds) {
+            this.messageId = messageId;
+            this.worldMinute = worldMinute;
+            this.type = type;
+            this.text = text;
+            this.ttlSeconds = ttlSeconds;
         }
     }
 

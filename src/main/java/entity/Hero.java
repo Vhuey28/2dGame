@@ -279,7 +279,7 @@ public class Hero extends Entity {
         String[] directions = {"up", "down", "left", "right"};
         String basePath = getAssetFolderForClass();
         String primaryAttack = heroClass == HeroClass.MAGE
-                ? "custom/slash_oversize/"
+                ? "custom/thrust_oversize/"
                 : "standard/slash/";
         String fallbackAttack = heroClass == HeroClass.MAGE
                 ?  "custom/slash_oversize/"
@@ -297,6 +297,48 @@ public class Hero extends Entity {
                 ? "custom/slash_oversize/"
                 : "standard/slash/";
             fallbackAttack = heroClass == HeroClass.ADVENTURER
+                ?  "custom/slash_oversize/"
+                :"standard/slash/"; 
+        } else if(heroClass == HeroClass.NECROMANCER){
+            primaryAttack = heroClass == HeroClass.NECROMANCER
+                ? "custom/slash_oversize/"
+                : "standard/slash/";
+            fallbackAttack = heroClass == HeroClass.NECROMANCER
+                ?  "custom/slash_oversize/"
+                :"standard/slash/"; 
+        } else if(heroClass == HeroClass.DRUID){
+            primaryAttack = heroClass == HeroClass.DRUID
+                ? "custom/slash_oversize/"
+                : "standard/slash/";
+            fallbackAttack = heroClass == HeroClass.DRUID
+                ?  "custom/slash_oversize/"
+                :"standard/slash/"; 
+        } else if(heroClass == HeroClass.CLERIC){
+            primaryAttack = heroClass == HeroClass.CLERIC
+                ? "custom/slash_oversize/"
+                : "standard/slash/";
+            fallbackAttack = heroClass == HeroClass.CLERIC
+                ?  "custom/slash_oversize/"
+                :"standard/slash/"; 
+        } else if(heroClass == HeroClass.ROGUE){
+            primaryAttack = heroClass == HeroClass.ROGUE
+                ? "custom/slash_oversize/"
+                : "standard/slash/";
+            fallbackAttack = heroClass == HeroClass.ROGUE
+                ?  "custom/slash_oversize/"
+                :"standard/slash/"; 
+        } else if(heroClass == HeroClass.PALADIN){
+            primaryAttack = heroClass == HeroClass.PALADIN
+                ? "custom/slash_oversize/"
+                : "standard/slash/";
+            fallbackAttack = heroClass == HeroClass.PALADIN
+                ?  "custom/slash_oversize/"
+                :"standard/slash/"; 
+        } else if(heroClass == HeroClass.ARCHER){
+            primaryAttack = heroClass == HeroClass.ARCHER
+                ? "custom/slash_oversize/"
+                : "standard/slash/";
+            fallbackAttack = heroClass == HeroClass.ARCHER
                 ?  "custom/slash_oversize/"
                 :"standard/slash/"; 
         }
@@ -359,8 +401,9 @@ private void buildFallbackSquare() {
 private String getAssetFolderForClass() {
     switch (heroClass) {
         case MAGE:
+            return "/player/fel/";
         case NECROMANCER:
-            return "/player/triss/";
+            return "/player/fel/";
         case ADVENTURER:
             return "/player/sword_animations/";
         case WARRIOR:

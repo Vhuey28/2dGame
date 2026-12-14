@@ -56,11 +56,26 @@ public final class ContractSystem {
             List<Road> route = world.geography.getRouteGraph().findShortestRoute(issuer.id, destination.id);
             double danger = route.stream().mapToDouble(road -> road.dangerLevel).average().orElse(0.0);
             SettlementPressure destinationPressure = pressures.get(destination.id);
+            SettlementPressure issuerPressure = pressures.get(issuer.id);
             if (destination.publicStockpile.getQuantity(GoodType.GRAIN) < 100) {
                 createOffer(Contract.ContractType.DELIVER_GOODS, issuer, destination, GoodType.GRAIN, 10,
                         55, destination.name + " is below its public grain reserve", minute, false);
-            } else if (danger >= 0.25 || destinationPressure != null && destinationPressure.crimeStress >= 0.42) {
-                createOffer(Contract.ContractType.ESCORT_ROUTE, issuer, destination, null, 0, 58,
+            } else if (danger >= 0.30 || destinationPressure != null && destinationPressure.crimeStress >= 0.55) {
+                createOffer(Contract.ContractType.BOUNTY, issuer, destination, null, 0, 66,
+                        "A gang has turned the road to " + destination.name + " into a toll route: danger "
+                                + percent(danger) + ", " + (destinationPressure == null ? 0
+                                        : destinationPressure.crimeIncidents30Days) + " crimes in 30 days",
+                        minute, false);
+            } else if (issuerPressure != null && issuerPressure.crimeStress >= 0.42) {
+                createOffer(Contract.ContractType.INVESTIGATE, issuer, destination, null, 0, 58,
+                        "Magistrates in " + issuer.name + " need someone to follow a lead toward "
+                                + destination.name + ": crime stress " + percent(issuerPressure.crimeStress),
+                        minute, false);
+            } else if (danger >= 0.25) {
+                boolean notables = issuerPressure != null && issuerPressure.crimeStress >= 0.45;
+                createOffer(notables ? Contract.ContractType.ESCORT_VIP
+                                : Contract.ContractType.ESCORT_ROUTE,
+                        issuer, destination, null, 0, 58,
                         "Unsafe roads: route danger " + percent(danger) + " and "
                                 + (destinationPressure == null ? 0 : destinationPressure.crimeIncidents30Days)
                                 + " crimes near " + destination.name + " in 30 days",
@@ -139,6 +154,26 @@ public final class ContractSystem {
                     minute, true)) created++;
         }
 
+        for (Settlement issuer : unsafe) {
+            if (created >= MAX_DYNAMIC_PER_WEEK) break;
+            SettlementPressure pressure = pressures.get(issuer.id);
+            if (pressure == null || pressure.crimeStress < 0.55
+                    && pressure.crimeIncidents30Days < 14) continue;
+            Settlement destination = nearestOther(issuer, settlements);
+            if (destination == null) continue;
+            Contract.ContractType type = pressure.crimeStress >= 0.68
+                    || pressure.crimeIncidents30Days >= 18
+                            ? Contract.ContractType.BOUNTY : Contract.ContractType.INVESTIGATE;
+            String reason = type == Contract.ContractType.BOUNTY
+                    ? "Outlaws are openly extorting " + issuer.name + ": "
+                            + pressure.crimeIncidents30Days + " crimes in 30 days"
+                    : "A trail of thefts leads from " + issuer.name + " toward " + destination.name
+                            + ": " + pressure.crimeIncidents30Days + " crimes in 30 days";
+            if (createOffer(type, issuer, destination, null, 0,
+                    urgency(pressure.crimeStress, type == Contract.ContractType.BOUNTY ? 62 : 54),
+                    reason, minute, true)) created++;
+        }
+
         for (Settlement issuer : settlements) {
             if (created >= MAX_DYNAMIC_PER_WEEK) break;
             SettlementPressure pressure = pressures.get(issuer.id);
@@ -147,10 +182,16 @@ public final class ContractSystem {
             Settlement capital = realm == null || realm.capitalSettlementId == null
                     ? null : world.geography.getSettlement(realm.capitalSettlementId);
             if (capital == null || capital.id == issuer.id) continue;
-            if (createOffer(Contract.ContractType.DELIVER_MESSAGE, issuer, capital, null, 0,
+            boolean feuding = pressure.loyalty < 0.25;
+            if (createOffer(feuding ? Contract.ContractType.MEDIATE
+                            : Contract.ContractType.DELIVER_MESSAGE,
+                    issuer, capital, null, 0,
                     urgency(pressure.overallPressure, 46),
-                    "Elders in " + issuer.name + " petition the court: loyalty "
-                            + percent(pressure.loyalty) + "; " + pressure.summary,
+                    feuding
+                            ? "Feuding factions in " + issuer.name + " need a neutral broker before the dispute turns violent: loyalty "
+                                    + percent(pressure.loyalty)
+                            : "Elders in " + issuer.name + " petition the court: loyalty "
+                                    + percent(pressure.loyalty) + "; " + pressure.summary,
                     minute, true)) created++;
         }
 
@@ -276,6 +317,12 @@ public final class ContractSystem {
                 Math.max(0, quantity));
         contract.issueReason = reason == null || reason.isBlank() ? "Local notice-board request" : reason;
         contract.urgency = Math.max(1, Math.min(100, urgency));
+        if (type == Contract.ContractType.INVESTIGATE) {
+            // An investigation always has a follow-up: the lead points at a gang leader.
+            contract.chainId = contract.id;
+            contract.chainStep = 1;
+            contract.chainLength = 2;
+        }
         world.contracts.put(contract.id, contract);
         if (dynamic && contract.urgency >= 75) {
             context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute, "CONTRACT_POSTED",
@@ -312,7 +359,8 @@ public final class ContractSystem {
     }
 
     private void complete(Contract contract, PlayerCampaignState player, WorldParty party, long minute) {
-        party.money.add(contract.escrowCoins);
+        long reward = contract.escrowCoins;
+        party.money.add(reward);
         contract.escrowCoins = 0L;
         contract.status = Contract.ContractStatus.COMPLETED;
         contract.resolvedMinute = minute;
@@ -324,16 +372,58 @@ public final class ContractSystem {
         }
         Settlement issuer = world.geography.getSettlement(contract.issuerSettlementId);
         Settlement destination = world.geography.getSettlement(contract.destinationSettlementId);
-        if (contract.type == Contract.ContractType.ESCORT_ROUTE) {
+        if (contract.type == Contract.ContractType.ESCORT_ROUTE
+                || contract.type == Contract.ContractType.ESCORT_VIP) {
             if (issuer != null) issuer.security = SettlementPressure.clamp01(issuer.security + 0.012);
             if (destination != null) destination.security = SettlementPressure.clamp01(destination.security + 0.012);
+        } else if (contract.type == Contract.ContractType.MEDIATE) {
+            if (issuer != null) {
+                issuer.unrest = SettlementPressure.clamp01(issuer.unrest - 0.02);
+                issuer.prosperity = SettlementPressure.clamp01(issuer.prosperity + 0.01);
+            }
+            if (destination != null) {
+                destination.unrest = SettlementPressure.clamp01(destination.unrest - 0.02);
+            }
         } else if (destination != null) {
             destination.unrest = SettlementPressure.clamp01(destination.unrest - 0.008);
         }
+        if (contract.type == Contract.ContractType.INVESTIGATE
+                && contract.chainStep < contract.chainLength) {
+            spawnFollowUp(contract, minute);
+        }
+        context.postMessage(CampaignSnapshot.MessageView.Type.SUCCESS,
+                "Contract complete: " + contract.type.name().replace('_', ' ')
+                        + " for " + (destination == null ? "the destination" : destination.name)
+                        + " (+" + reward + "c, reputation).", 8);
         context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute, "CONTRACT_COMPLETED",
                 contract.type.name() + " completed for "
                         + (destination == null ? "destination" : destination.name)
                         + ": " + contract.issueReason));
+    }
+
+    /** Posts the next stage of an investigation as a standing bounty. */
+    private void spawnFollowUp(Contract completed, long minute) {
+        Settlement destination = world.geography.getSettlement(completed.destinationSettlementId);
+        if (destination == null) return;
+        Settlement issuer = world.geography.getSettlement(completed.issuerSettlementId);
+        Settlement source = issuer == null ? destination : issuer;
+        long reward = Math.max(45L, completed.rewardCoins * 3L / 2L);
+        Contract followUp = new Contract(world.idGenerator.next(), Contract.ContractType.BOUNTY,
+                source.id, destination.id, minute,
+                minute + 14L * WorldConfig.MINUTES_PER_DAY, reward,
+                Math.max(10L, completed.penaltyCoins), null, 0);
+        followUp.issueReason = "The investigation points to a gang leader hiding near "
+                + destination.name;
+        followUp.urgency = 82;
+        followUp.chainId = completed.chainId;
+        followUp.chainStep = 2;
+        followUp.chainLength = 2;
+        world.contracts.put(followUp.id, followUp);
+        context.postMessage(CampaignSnapshot.MessageView.Type.EVENT,
+                "Follow-up work posted: hunt the gang leader near " + destination.name
+                        + " (" + reward + "c).", 12);
+        context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute, "CONTRACT_POSTED",
+                "A follow-up bounty is posted by " + source.name + " for " + destination.name));
     }
 
     private void fail(Contract contract, PlayerCampaignState player, WorldParty party, long minute) {
@@ -349,6 +439,10 @@ public final class ContractSystem {
         if (contract.destinationSettlementId != contract.issuerSettlementId) {
             player.changeSettlementReputation(contract.destinationSettlementId, -2);
         }
+        context.postMessage(CampaignSnapshot.MessageView.Type.WARNING,
+                "Contract failed: " + contract.type.name().replace('_', ' ')
+                        + " for " + (destination == null ? "the destination" : destination.name)
+                        + ". Penalty " + contract.penaltyCoins + "c.", 10);
         context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute, "CONTRACT_FAILED",
                 contract.type.name() + " failed for "
                         + (destination == null ? "destination" : destination.name)

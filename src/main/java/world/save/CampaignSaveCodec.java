@@ -28,7 +28,11 @@ import world.politics.Government;
 /** Versioned Phase 4 campaign checkpoint. Derived caches are rebuilt rather than serialized. */
 public final class CampaignSaveCodec {
     private static final int MAGIC = 0x43435134; // CCQ4
-    private static final int VERSION = 6;
+    private static final int VERSION = 7;
+    /** v7 adds companion progression, party stance/morale and contract chains. */
+    private static final int COMPANION_VERSION = 7;
+    /** v6 adds contract reasons/urgency and remembered people. */
+    private static final int CLARITY_VERSION = 6;
     private static final int CROSS_COUNTRY_VERSION = 5;
     private static final int ROAD_TRAVEL_VERSION = 4;
     private static final int LEGACY_VERSION = 3;
@@ -140,6 +144,9 @@ public final class CampaignSaveCodec {
             out.writeLong(contract.escrowCoins);
             out.writeUTF(contract.issueReason == null ? "" : contract.issueReason);
             out.writeInt(Math.max(0, Math.min(100, contract.urgency)));
+            out.writeLong(contract.chainId);
+            out.writeInt(contract.chainStep);
+            out.writeInt(contract.chainLength);
         }
 
         // Version 5 appends continuous player travel plus field presence after
@@ -178,6 +185,39 @@ public final class CampaignSaveCodec {
             out.writeInt(Math.max(-100, Math.min(100, person.opinionOfPlayer)));
             out.writeUTF(person.lastPlayerMemory == null ? "" : person.lastPlayerMemory);
             out.writeLong(person.lastPlayerMemoryMinute);
+        }
+
+        // Version 7 appends party doctrine/morale and companion progression.
+        out.writeUTF(party.stance.name());
+        out.writeInt(Math.max(0, Math.min(100, party.morale)));
+        out.writeLong(party.lastCampMinute);
+        List<Person> companions = new ArrayList<>();
+        for (Long memberId : party.memberPersonIds) {
+            Person member = memberId == null ? null : world.people.get(memberId);
+            if (member != null && member.isCompanion()) companions.add(member);
+        }
+        companions.sort(Comparator.comparingLong(person -> person.id));
+        out.writeInt(companions.size());
+        for (Person companion : companions) {
+            Person.CompanionQuest quest = companion.companionQuest == null
+                    ? new Person.CompanionQuest() : companion.companionQuest;
+            out.writeLong(companion.id);
+            out.writeUTF(companion.companionRole.name());
+            out.writeUTF(companion.companionTrait.name());
+            out.writeInt(Math.max(0, Math.min(100, companion.loyalty)));
+            out.writeInt(Math.max(0, companion.companionXp));
+            out.writeUTF(quest.type.name());
+            out.writeInt(Math.max(0, quest.progress));
+            out.writeInt(Math.max(1, quest.goal));
+            out.writeBoolean(quest.completed);
+            out.writeLong(quest.startedMinute);
+            out.writeUTF(quest.description == null ? "" : quest.description);
+            out.writeLong(quest.lastSettlementId == null ? -1L : quest.lastSettlementId);
+            out.writeInt(companion.companionOpinions.size());
+            for (Map.Entry<Long, Integer> opinion : companion.companionOpinions.entrySet()) {
+                out.writeLong(opinion.getKey());
+                out.writeInt(Math.max(-100, Math.min(100, opinion.getValue())));
+            }
         }
     }
 
@@ -274,9 +314,14 @@ public final class CampaignSaveCodec {
             contract.takerPartyId = taker < 0 ? null : taker;
             contract.resolvedMinute = in.readLong();
             contract.escrowCoins = in.readLong();
-            if (version >= VERSION) {
+            if (version >= CLARITY_VERSION) {
                 contract.issueReason = in.readUTF();
                 contract.urgency = Math.max(0, Math.min(100, in.readInt()));
+            }
+            if (version >= COMPANION_VERSION) {
+                contract.chainId = in.readLong();
+                contract.chainStep = Math.max(0, in.readInt());
+                contract.chainLength = Math.max(0, in.readInt());
             }
             world.contracts.put(id, contract);
             if (contract.status == Contract.ContractStatus.ACTIVE && contract.takerPartyId != null
@@ -311,7 +356,7 @@ public final class CampaignSaveCodec {
             }
         }
 
-        if (version >= VERSION) {
+        if (version >= CLARITY_VERSION) {
             int rememberedCount = in.readInt();
             if (rememberedCount < 0 || rememberedCount > world.people.size()) {
                 throw new IOException("Invalid saved player-memory count " + rememberedCount);
@@ -325,6 +370,60 @@ public final class CampaignSaveCodec {
                 remembered.opinionOfPlayer = Math.max(-100, Math.min(100, in.readInt()));
                 remembered.lastPlayerMemory = in.readUTF();
                 remembered.lastPlayerMemoryMinute = in.readLong();
+            }
+        }
+
+        if (version >= COMPANION_VERSION) {
+            WorldParty restoredParty = world.parties.get(player.partyId);
+            try {
+                restoredParty.stance = WorldParty.PartyStance.valueOf(in.readUTF());
+            } catch (IllegalArgumentException invalidStance) {
+                restoredParty.stance = WorldParty.PartyStance.DEFENSIVE;
+            }
+            restoredParty.morale = Math.max(0, Math.min(100, in.readInt()));
+            restoredParty.lastCampMinute = in.readLong();
+            int companionCount = in.readInt();
+            if (companionCount < 0 || companionCount > restoredParty.memberPersonIds.size()) {
+                throw new IOException("Invalid saved companion count " + companionCount);
+            }
+            for (int i = 0; i < companionCount; i++) {
+                long companionId = in.readLong();
+                Person companion = world.people.get(companionId);
+                if (companion == null || !restoredParty.memberPersonIds.contains(companionId)) {
+                    throw new IOException("Save references unknown companion " + companionId);
+                }
+                try {
+                    companion.companionRole = Person.CompanionRole.valueOf(in.readUTF());
+                    companion.companionTrait = Person.CompanionTrait.valueOf(in.readUTF());
+                } catch (IllegalArgumentException invalidCompanion) {
+                    throw new IOException("Save contains an unknown companion specialty", invalidCompanion);
+                }
+                companion.loyalty = Math.max(0, Math.min(100, in.readInt()));
+                companion.companionXp = Math.max(0, in.readInt());
+                Person.CompanionQuest quest = new Person.CompanionQuest();
+                try {
+                    quest.type = Person.CompanionQuestType.valueOf(in.readUTF());
+                } catch (IllegalArgumentException invalidQuest) {
+                    quest.type = Person.CompanionQuestType.NONE;
+                }
+                quest.progress = Math.max(0, in.readInt());
+                quest.goal = Math.max(1, in.readInt());
+                quest.completed = in.readBoolean();
+                quest.startedMinute = in.readLong();
+                quest.description = in.readUTF();
+                long lastSettlementId = in.readLong();
+                quest.lastSettlementId = lastSettlementId < 0 ? null : lastSettlementId;
+                companion.companionQuest = quest;
+                companion.companionOpinions.clear();
+                int opinionCount = in.readInt();
+                if (opinionCount < 0 || opinionCount > world.people.size()) {
+                    throw new IOException("Invalid saved companion opinion count " + opinionCount);
+                }
+                for (int o = 0; o < opinionCount; o++) {
+                    long otherId = in.readLong();
+                    int value = Math.max(-100, Math.min(100, in.readInt()));
+                    companion.companionOpinions.put(otherId, value);
+                }
             }
         }
     }
@@ -498,7 +597,7 @@ public final class CampaignSaveCodec {
     private static int validateHeader(DataInputStream in) throws IOException {
         if (in.readInt() != MAGIC) throw new IOException("Not a Chronicle Conquest campaign save");
         int version = in.readInt();
-        if (version != VERSION && version != CROSS_COUNTRY_VERSION
+        if (version != VERSION && version != CLARITY_VERSION && version != CROSS_COUNTRY_VERSION
                 && version != ROAD_TRAVEL_VERSION && version != LEGACY_VERSION) {
             throw new IOException("Unsupported campaign save version " + version);
         }

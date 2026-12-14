@@ -1,0 +1,17 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"title": "Chronicle Conquest event",
+	"type": "object",
+	"required": ["id", "title", "text"],
+	"properties": {
+		"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_]+)+$"},
+		"category": {"const": "events"},
+		"title": {"type": "string"},
+		"text": {"type": "string"},
+		"conditions": {"type": "object"},
+		"effects": {"type": "array"},
+		"choices": {"type": "array"},
+		"once": {"type": "boolean"}
+	},
+	"additionalProperties": true
+}

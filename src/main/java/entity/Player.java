@@ -227,7 +227,7 @@ public class Player extends Entity{
 			if (gp.activeHero != null) {
 				switch (gp.activeHero.heroClass) {
 					case MAGE:
-						currentDeathAssetFolder = "triss";
+						currentDeathAssetFolder = "fel";
 						break;
 					case WARRIOR:
 						currentDeathAssetFolder = "vince";

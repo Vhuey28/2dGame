@@ -90,6 +90,26 @@ public class GamePanel extends JPanel implements Runnable{
 		public enum GameLayer { OVERWORLD, WORLD_MAP, DEPLOYMENT, BATTLE }
 	GameState gameState = GameState.PLAYING;
 	public GameLayer currentLayer = GameLayer.OVERWORLD;
+
+	/** Result entry for the campaign map search overlay. */
+	private static class SearchResult {
+		enum Type { SETTLEMENT, ARMY, CARAVAN }
+		final Type type;
+		final long id;
+		final String name;
+		final String detail;
+		final double worldX;
+		final double worldY;
+
+		SearchResult(Type type, long id, String name, String detail, double worldX, double worldY) {
+			this.type = type;
+			this.id = id;
+			this.name = name;
+			this.detail = detail;
+			this.worldX = worldX;
+			this.worldY = worldY;
+		}
+	}
 	private boolean debugOverlayVisible = false;
 	private boolean cheatMenuOpen;
 	private int cheatRealmIndex;
@@ -183,6 +203,8 @@ public class GamePanel extends JPanel implements Runnable{
 		private CampaignTab activeCampaignTab = CampaignTab.OVERVIEW;
 		private final java.util.Map<CampaignTab, Rectangle> campaignTabHitboxes = new java.util.EnumMap<>(CampaignTab.class);
 		private final java.util.Map<String, Rectangle> kingdomManagementHitboxes = new java.util.LinkedHashMap<>();
+		/** Party-tab stance, camp and dismiss controls. */
+		private final java.util.Map<String, Rectangle> partyManagementHitboxes = new java.util.LinkedHashMap<>();
 		private enum CampaignContextMenu { NONE, SETTLEMENT, MARKET, NOTICE_BOARD, PERSON, ARMY, CARAVAN, ENCOUNTER, BATTLE_DECISION }
 		private CampaignContextMenu campaignContextMenu = CampaignContextMenu.NONE;
 		private Long selectedCampaignActorId;
@@ -219,10 +241,17 @@ public class GamePanel extends JPanel implements Runnable{
 		private final java.util.List<String> campaignToasts = new java.util.ArrayList<>();
 		private int campaignToastTicks;
 		private long lastCampaignEventId = -1L;
+		private long lastCampaignMessageId = -1L;
 		private boolean campaignToastsPrimed;
 		private static final int CAMPAIGN_TOAST_TICKS = 60 * 9;
 		/** Full-screen control and systems reference, toggled with H on the world map. */
 		private boolean campaignHelpOpen;
+		/** Search overlay for settlements/armies (Ctrl+F). */
+		private boolean campaignSearchOpen;
+		private String campaignSearchQuery = "";
+		private final java.util.List<SearchResult> campaignSearchResults = new java.util.ArrayList<>();
+		private int campaignSearchSelectedIndex = -1;
+
 		private world.LocalPlayerState campaignLocalPlayerState;
 		private final java.nio.file.Path campaignSavePath = java.nio.file.Paths.get(
 			System.getProperty("user.home"), ".chronicle-conquest", "campaign.ccq");
@@ -354,11 +383,61 @@ public class GamePanel extends JPanel implements Runnable{
 					repaint();
 					return;
 				}
+				// Ctrl+F opens search overlay on campaign map
+				if (code == KeyEvent.VK_F && e.isControlDown() && gameStarted && gameMode == GameMode.CAMPAIGN
+						&& currentLayer == GameLayer.WORLD_MAP) {
+					campaignSearchOpen = !campaignSearchOpen;
+					campaignSearchQuery = "";
+					campaignSearchResults.clear();
+					campaignSearchSelectedIndex = -1;
+					repaint();
+					return;
+				}
 				if (campaignHelpOpen) {
 					if (code == KeyEvent.VK_ESCAPE) {
 						campaignHelpOpen = false;
 						repaint();
 					}
+					return;
+				}
+				// Search overlay handling
+				if (campaignSearchOpen) {
+					if (code == KeyEvent.VK_ESCAPE) {
+						campaignSearchOpen = false;
+						repaint();
+						return;
+					}
+					if (code == KeyEvent.VK_UP) {
+						if (!campaignSearchResults.isEmpty()) {
+							campaignSearchSelectedIndex = Math.max(0, campaignSearchSelectedIndex - 1);
+							repaint();
+						}
+						return;
+					}
+					if (code == KeyEvent.VK_DOWN) {
+						if (!campaignSearchResults.isEmpty()) {
+							campaignSearchSelectedIndex = Math.min(campaignSearchResults.size() - 1, campaignSearchSelectedIndex + 1);
+							repaint();
+						}
+						return;
+					}
+					if (code == KeyEvent.VK_ENTER && campaignSearchSelectedIndex >= 0
+							&& campaignSearchSelectedIndex < campaignSearchResults.size()) {
+						SearchResult sel = campaignSearchResults.get(campaignSearchSelectedIndex);
+						campaignCamera.centerX = sel.worldX;
+						campaignCamera.centerY = sel.worldY;
+						campaignCameraInitialized = true;
+						campaignSearchOpen = false;
+						repaint();
+						return;
+					}
+					if (code == KeyEvent.VK_BACK_SPACE && !campaignSearchQuery.isBlank()) {
+						campaignSearchQuery = campaignSearchQuery.substring(0, campaignSearchQuery.length() - 1);
+						performCampaignSearch();
+						repaint();
+						return;
+					}
+					// Ignore other keys while search is open
 					return;
 				}
 				if (campaignContextMenu != CampaignContextMenu.NONE && code == KeyEvent.VK_ESCAPE) {
@@ -514,6 +593,16 @@ public class GamePanel extends JPanel implements Runnable{
 								showCampaignNotice(result.message);
 								}
 							}
+							if (code == KeyEvent.VK_Z && campaignSnapshot != null
+									&& campaignSnapshot.player != null && campaignSnapshot.player.canCamp) {
+								world.command.CommandResult result = campaignSession.makeCamp();
+								if (result != null && result.message != null && !result.message.isBlank()) {
+									showCampaignNotice(result.message);
+								}
+								campaignSnapshot = campaignSession.getSnapshot();
+								repaint();
+								return;
+							}
 							if (selectedCampaignSettlementId != null) {
 								if (code == KeyEvent.VK_B) campaignSession.buyFromSettlement(
 									selectedCampaignSettlementId, GoodType.GRAIN, 5);
@@ -599,6 +688,20 @@ public class GamePanel extends JPanel implements Runnable{
 					awaitingRebindAction = null;
 				} else if (settingsMenuOpen && e.getKeyCode() == KeyEvent.VK_ESCAPE) {
 					settingsMenuOpen = false;
+				}
+			}
+		});
+		// Key listener for search overlay text input
+		this.addKeyListener(new KeyAdapter() {
+			@Override
+			public void keyTyped(KeyEvent e) {
+				if (campaignSearchOpen) {
+					char c = e.getKeyChar();
+					if (c >= ' ' && c <= '~' && campaignSearchQuery.length() < 64) {
+						campaignSearchQuery += c;
+						performCampaignSearch();
+						repaint();
+					}
 				}
 			}
 		});
@@ -1179,6 +1282,10 @@ public class GamePanel extends JPanel implements Runnable{
 			campaignEncounterGraceUntilMinute = Long.MIN_VALUE;
 			campaignWasTraveling = false;
 			campaignTravelDestinationSeen = null;
+			lastCampaignEventId = -1L;
+			lastCampaignMessageId = -1L;
+			campaignToastsPrimed = false;
+			campaignToasts.clear();
 			campaignDragStart = null;
 			campaignDragLast = null;
 			campaignDraggingMap = false;
@@ -1191,6 +1298,43 @@ public class GamePanel extends JPanel implements Runnable{
 			campaignCamera.centerX = campaignSnapshot.player.worldX;
 			campaignCamera.centerY = campaignSnapshot.player.worldY;
 			campaignCameraInitialized = true;
+		}
+
+		/** Performs a search for settlements, armies, and caravans matching the query. */
+		private void performCampaignSearch() {
+			campaignSearchResults.clear();
+			campaignSearchSelectedIndex = -1;
+			if (campaignSnapshot == null || campaignSearchQuery.isBlank()) return;
+			String q = campaignSearchQuery.toLowerCase();
+
+			// Search settlements
+			for (CampaignSnapshot.SettlementView s : campaignSnapshot.settlements) {
+				if (s.name.toLowerCase().contains(q)) {
+					String detail = s.type + " · Pop: " + s.population + " · " + s.provinceName;
+					campaignSearchResults.add(new SearchResult(SearchResult.Type.SETTLEMENT, s.id, s.name, detail, s.worldX, s.worldY));
+				}
+			}
+
+			// Search armies
+			for (CampaignSnapshot.ArmyView a : campaignSnapshot.armies) {
+				CampaignSnapshot.RealmView realm = campaignSnapshot.findRealm(a.realmId);
+				String realmName = realm != null ? realm.name : "Unknown";
+				if (realmName.toLowerCase().contains(q) || String.valueOf(a.id).contains(q)) {
+					String detail = realmName + " · " + a.order + " · " + a.strength + " troops";
+					campaignSearchResults.add(new SearchResult(SearchResult.Type.ARMY, a.id, "Army #" + a.id, detail, a.worldX, a.worldY));
+				}
+			}
+
+			// Search caravans
+			for (CampaignSnapshot.CaravanView c : campaignSnapshot.caravans) {
+				if (c.cargo.toLowerCase().contains(q) || c.leaderName.toLowerCase().contains(q)) {
+					String detail = c.cargo + " · " + c.leaderName + " · " + c.state;
+					campaignSearchResults.add(new SearchResult(SearchResult.Type.CARAVAN, c.id, "Caravan #" + c.id, detail, c.worldX, c.worldY));
+				}
+			}
+
+			// Sort: settlements first, then armies, then caravans
+			campaignSearchResults.sort((a, b) -> a.type.ordinal() - b.type.ordinal());
 		}
 
 		/**
@@ -1298,6 +1442,7 @@ public class GamePanel extends JPanel implements Runnable{
 			CampaignSnapshot.ArmyView mine = findCommandedArmy(snapshot);
 			CampaignSnapshot.ArmyView best = null;
 			double bestDistance = Double.MAX_VALUE;
+			double contactRadius = 12.0 * Math.max(0.1, snapshot.player.encounterRadiusMultiplier);
 			for (CampaignSnapshot.ArmyView army : snapshot.armies) {
 				if (army.strength <= 0 || "ENGAGED".equals(army.state)
 						|| "DISBANDED".equals(army.state) || army.playerCommanded) continue;
@@ -1317,12 +1462,12 @@ public class GamePanel extends JPanel implements Runnable{
 					// The commanded army travels in the player party, so an
 					// enemy reaching either token has reached the same force.
 					distance = Math.min(partyDistance, armyDistance);
-					contact = distance <= 12.0 && mine.realmId != army.realmId
+					contact = distance <= contactRadius && mine.realmId != army.realmId
 							&& (army.hostileToPlayer || followed);
 				} else {
 					// A solo party deliberately riding to an army has made
 					// contact even when no formal war marks it hostile yet.
-					contact = distance <= 12.0 && (army.hostileToPlayer || followed);
+					contact = distance <= contactRadius && (army.hostileToPlayer || followed);
 				}
 				if (contact && (followed || distance < bestDistance)) {
 					best = army;
@@ -1335,6 +1480,15 @@ public class GamePanel extends JPanel implements Runnable{
 			campaignEncounterArmyId = best.id;
 			campaignContextMenu = CampaignContextMenu.ENCOUNTER;
 			campaignContextMessage = "";
+			if (campaignSession != null) {
+				world.BattlePrediction prediction = campaignSession.estimateBattleOutcome(best.id);
+				if (prediction != null && prediction.attackerStrength > 0) {
+					campaignContextMessage = "Forecast: "
+							+ Math.round(prediction.winProbability * 100.0) + "% win · "
+							+ prediction.attackerStrength + " vs " + prediction.defenderStrength
+							+ " · " + prediction.assessment;
+				}
+			}
 			repaint();
 			return true;
 		}
@@ -1399,6 +1553,14 @@ public class GamePanel extends JPanel implements Runnable{
 				LocalPlaceholder.Type.INN, "Inn", "The world keeps moving while you rest and explore."));
 			campaignLocalPlaceholders.add(new LocalPlaceholder(tileSize * 16, tileSize * 17,
 				LocalPlaceholder.Type.NOTICE_BOARD, "Notice Board", "Interact to accept the first local contract."));
+			campaignLocalPlaceholders.add(new LocalPlaceholder(tileSize * 8, tileSize * 8,
+				LocalPlaceholder.Type.TAVERN, "Tavern", "Gamble 10c for a chance at coin and morale."));
+			campaignLocalPlaceholders.add(new LocalPlaceholder(tileSize * 7, tileSize * 19,
+				LocalPlaceholder.Type.FIGHT_PIT, "Fight Pit", "Risk a wound for coin, martial skill and reputation."));
+			campaignLocalPlaceholders.add(new LocalPlaceholder(tileSize * 25, tileSize * 6,
+				LocalPlaceholder.Type.TEMPLE, "Temple", "Donate 10c for local reputation and companion goodwill."));
+			campaignLocalPlaceholders.add(new LocalPlaceholder(tileSize * 26, tileSize * 19,
+				LocalPlaceholder.Type.RUMOR, "Rumor Mill", "Spend 2c and an hour to hear useful news."));
 			localInteractionMessage = place + " local view - placeholder interactions are active";
 			currentLayer = GameLayer.OVERWORLD;
 		}
@@ -1445,6 +1607,23 @@ public class GamePanel extends JPanel implements Runnable{
 				world.command.CommandResult result = campaignSession.restAtInn(8);
 				localInteractionMessage = result.message;
 				if (result.accepted) syncCampaignPlayerHealthFromPerson();
+			} else if (nearest.type == LocalPlaceholder.Type.TAVERN) {
+				world.command.CommandResult result = campaignSession.gamble(10);
+				localInteractionMessage = result.message;
+				campaignSnapshot = campaignSession.getSnapshot();
+			} else if (nearest.type == LocalPlaceholder.Type.FIGHT_PIT) {
+				world.command.CommandResult result = campaignSession.pitFight();
+				localInteractionMessage = result.message;
+				campaignSnapshot = campaignSession.getSnapshot();
+				if (result.accepted) syncCampaignPlayerHealthFromPerson();
+			} else if (nearest.type == LocalPlaceholder.Type.TEMPLE) {
+				world.command.CommandResult result = campaignSession.donateToTemple(10);
+				localInteractionMessage = result.message;
+				campaignSnapshot = campaignSession.getSnapshot();
+			} else if (nearest.type == LocalPlaceholder.Type.RUMOR) {
+				world.command.CommandResult result = campaignSession.gatherRumors();
+				localInteractionMessage = result.message;
+				campaignSnapshot = campaignSession.getSnapshot();
 			} else {
 				localInteractionMessage = nearest.label + ": " + nearest.interactionText;
 			}
@@ -2248,7 +2427,7 @@ public class GamePanel extends JPanel implements Runnable{
 			|| survivalHeroChoice == SurvivalHeroChoice.ALLY_MAGE;
 		boolean playable = survivalHeroChoice == SurvivalHeroChoice.PLAY_MAGE
 			|| survivalHeroChoice == SurvivalHeroChoice.PLAY_WARRIOR;
-		Hero hero = new Hero(this, mage ? "Triss" : "Vince",
+		Hero hero = new Hero(this, mage ? "fel" : "Vince",
 			mage ? Hero.HeroClass.MAGE : Hero.HeroClass.WARRIOR,
 			(int) player.x + tileSize, (int) player.y);
 		hero.isRecruited = true;
@@ -2417,11 +2596,11 @@ public class GamePanel extends JPanel implements Runnable{
 				heroes.add(warrior);
 			}
 
-			if (!heroAlreadyPresent("triss")) {
-				Hero mage = new Hero(this, "triss", Hero.HeroClass.MAGE, tileSize * 12, tileSize * 10);
+			if (!heroAlreadyPresent("fel")) {
+				Hero mage = new Hero(this, "fel", Hero.HeroClass.MAGE, tileSize * 12, tileSize * 10);
 				mage.recruitmentLines = new String[]{
-					"Elara: \"The arcane arts are at your disposal.\"",
-					"Elara: \"Fire and ice at your command. Shall we?\""
+					"fel: \"The arcane arts are at your disposal.\"",
+					"fel: \"Fire and ice at your command. Shall we?\""
 				};
 				heroes.add(mage);
 			}
@@ -2589,7 +2768,7 @@ public class GamePanel extends JPanel implements Runnable{
 	}
 
 	private static final class LocalPlaceholder {
-		enum Type { PERSON, MARKET, INN, NOTICE_BOARD, GATE }
+		enum Type { PERSON, MARKET, INN, NOTICE_BOARD, GATE, TAVERN, FIGHT_PIT, TEMPLE, RUMOR }
 		final int worldX;
 		final int worldY;
 		final Type type;
@@ -3280,6 +3459,7 @@ System.nanoTime();
 			drawCampaignContextMenu(g2);
 			drawCheatMenu(g2);
 			drawCampaignHelp(g2);
+			drawCampaignSearch(g2);
 			g2.setTransform(oldTransform);
 			g2.dispose();
 			return;
@@ -4243,7 +4423,7 @@ System.nanoTime();
 		g2.setColor(new Color(230, 178, 65));
 		g2.drawRoundRect(x, y, width, height, 16, 16);
 		g2.setFont(new Font("Serif", Font.BOLD, 24));
-		drawFittedString(g2, "CHEAT & TEST MENU", x + 18, y + 30, width - 36);
+		drawFittedString(g2, "TEST MENU", x + 18, y + 30, width - 36);
 		g2.setFont(new Font("Monospaced", Font.PLAIN, 10));
 		g2.setColor(Color.WHITE);
 		java.util.List<world.geography.Settlement> settlements = cheatSettlements();
@@ -4762,6 +4942,33 @@ System.nanoTime();
 					return;
 				}
 			}
+			if (campaignSession != null && !partyManagementHitboxes.isEmpty()) {
+				for (java.util.Map.Entry<String, Rectangle> entry : partyManagementHitboxes.entrySet()) {
+					if (!entry.getValue().contains(point)) continue;
+					world.command.CommandResult result;
+					if ("CAMP".equals(entry.getKey())) {
+						result = campaignSession.makeCamp();
+					} else if (entry.getKey().startsWith("STANCE:")) {
+						try {
+							result = campaignSession.setPartyStance(world.WorldParty.PartyStance.valueOf(
+									entry.getKey().substring("STANCE:".length())));
+						} catch (IllegalArgumentException invalidStance) {
+							continue;
+						}
+					} else if (entry.getKey().startsWith("DISMISS:")) {
+						result = campaignSession.dismissCompanion(
+								Long.parseLong(entry.getKey().substring("DISMISS:".length())));
+					} else {
+						continue;
+					}
+					campaignSnapshot = campaignSession.getSnapshot();
+					if (result != null && result.message != null && !result.message.isBlank()) {
+						showCampaignNotice(result.message);
+					}
+					repaint();
+					return;
+				}
+			}
 			if (campaignSession != null && !kingdomManagementHitboxes.isEmpty()) {
 				for (java.util.Map.Entry<String, Rectangle> entry : kingdomManagementHitboxes.entrySet()) {
 					if (!entry.getValue().contains(point)) continue;
@@ -5184,7 +5391,7 @@ System.nanoTime();
 			}
 		}
 
-		/** Queues unseen major events as toasts, exactly once each. */
+		/** Queues unseen major events and typed session messages as toasts, once each. */
 		private void pumpCampaignToasts(CampaignSnapshot snapshot) {
 			if (snapshot == null) return;
 			long newest = lastCampaignEventId;
@@ -5195,18 +5402,39 @@ System.nanoTime();
 				// First frame after entering or loading a campaign: do not replay history.
 				campaignToastsPrimed = true;
 				lastCampaignEventId = newest;
-				return;
+			} else {
+				for (CampaignSnapshot.EventView event : snapshot.recentEvents) {
+					if (event.eventId <= lastCampaignEventId) continue;
+					lastCampaignEventId = event.eventId;
+					if (!isToastWorthy(event.type)) continue;
+					String text = readableEvent(event);
+					if (text == null) continue;
+					pushCampaignToast(text);
+				}
 			}
-			for (CampaignSnapshot.EventView event : snapshot.recentEvents) {
-				if (event.eventId <= lastCampaignEventId) continue;
-				lastCampaignEventId = event.eventId;
-				if (!isToastWorthy(event.type)) continue;
-				String text = readableEvent(event);
-				if (text == null) continue;
-				campaignToasts.add(text);
-				while (campaignToasts.size() > 3) campaignToasts.remove(0);
-				campaignToastTicks = CAMPAIGN_TOAST_TICKS;
+			for (CampaignSnapshot.MessageView message : snapshot.messages) {
+				if (message.messageId <= lastCampaignMessageId) continue;
+				lastCampaignMessageId = message.messageId;
+				pushCampaignToast(messagePrefix(message.type) + message.text);
 			}
+		}
+
+		private void pushCampaignToast(String text) {
+			if (text == null || text.isBlank()) return;
+			campaignToasts.add(text);
+			while (campaignToasts.size() > 4) campaignToasts.remove(0);
+			campaignToastTicks = CAMPAIGN_TOAST_TICKS;
+		}
+
+		private static String messagePrefix(CampaignSnapshot.MessageView.Type type) {
+			return switch (type) {
+				case SUCCESS -> "+ ";
+				case WARNING -> "! ";
+				case ERROR -> "× ";
+				case OBJECTIVE -> "★ ";
+				case EVENT -> "◆ ";
+				case INFO -> "";
+			};
 		}
 
 		private void drawCampaignToasts(Graphics2D g2) {
@@ -5449,6 +5677,97 @@ System.nanoTime();
 			g2.setFont(new Font("SansSerif", Font.PLAIN, 10));
 			g2.setColor(Color.LIGHT_GRAY);
 			drawFittedString(g2, "Press H or ESC, or click anywhere, to close.", x + 18, y + h - 12, w - 36);
+		}
+
+		/** Search overlay for settlements, armies, and caravans (Ctrl+F). */
+		private void drawCampaignSearch(Graphics2D g2) {
+			if (!campaignSearchOpen) return;
+			// Semi-transparent backdrop
+			g2.setColor(new Color(0, 0, 0, 180));
+			g2.fillRect(0, 0, screenWidth, screenHeight);
+
+			int panelW = 480;
+			int panelH = 360;
+			int x = (screenWidth - panelW) / 2;
+			int y = (screenHeight - panelH) / 2;
+
+			// Panel background
+			g2.setColor(new Color(25, 35, 45));
+			g2.fillRoundRect(x, y, panelW, panelH, 10, 10);
+			g2.setColor(new Color(100, 160, 220));
+			g2.drawRoundRect(x, y, panelW, panelH, 10, 10);
+
+			// Title
+			g2.setFont(new Font("Serif", Font.BOLD, 18));
+			g2.setColor(new Color(235, 205, 130));
+			drawFittedString(g2, "SEARCH MAP (Ctrl+F)", x + 14, y + 24, panelW - 28);
+
+			// Search box
+			int boxX = x + 14;
+			int boxY = y + 36;
+			int boxW = panelW - 28;
+			int boxH = 28;
+			g2.setColor(new Color(15, 20, 30));
+			g2.fillRoundRect(boxX, boxY, boxW, boxH, 5, 5);
+			g2.setColor(new Color(100, 160, 220));
+			g2.drawRoundRect(boxX, boxY, boxW, boxH, 5, 5);
+			g2.setFont(new Font("SansSerif", Font.PLAIN, 13));
+			g2.setColor(Color.WHITE);
+			String displayQuery = campaignSearchQuery + (System.currentTimeMillis() / 500 % 2 == 0 ? "|" : "");
+			drawFittedString(g2, displayQuery, boxX + 8, boxY + 20, boxW - 16);
+
+			// Results
+			int listX = boxX;
+			int listY = boxY + boxH + 8;
+			int listW = boxW;
+			int listH = panelH - (listY - y) - 14;
+
+			if (campaignSearchResults.isEmpty()) {
+				g2.setFont(new Font("SansSerif", Font.ITALIC, 11));
+				g2.setColor(new Color(150, 150, 150));
+				drawFittedString(g2, campaignSearchQuery.isBlank()
+						? "Type to search settlements, armies, caravans..."
+						: "No matches for \"" + campaignSearchQuery + "\"",
+						listX + 8, listY + 20, listW - 16);
+			} else {
+				int itemH = 22;
+				int visible = Math.max(1, listH / itemH);
+				int start = Math.max(0, campaignSearchSelectedIndex - visible / 2);
+				start = Math.min(start, campaignSearchResults.size() - visible);
+
+				for (int i = start; i < Math.min(start + visible, campaignSearchResults.size()); i++) {
+					SearchResult r = campaignSearchResults.get(i);
+					int iy = listY + (i - start) * itemH;
+					if (i == campaignSearchSelectedIndex) {
+						g2.setColor(new Color(100, 160, 220, 120));
+						g2.fillRoundRect(listX + 2, iy, listW - 4, itemH - 2, 4, 4);
+					}
+					// Type icon
+					g2.setFont(new Font("SansSerif", Font.BOLD, 10));
+					switch (r.type) {
+						case SETTLEMENT -> g2.setColor(new Color(100, 220, 140));
+						case ARMY -> g2.setColor(new Color(220, 100, 100));
+						case CARAVAN -> g2.setColor(new Color(220, 170, 60));
+					}
+					String typeChar = r.type == SearchResult.Type.SETTLEMENT ? "◆" : r.type == SearchResult.Type.ARMY ? "▲" : "■";
+					g2.drawString(typeChar, listX + 8, iy + 15);
+
+					// Name
+					g2.setFont(new Font("SansSerif", Font.BOLD, 11));
+					g2.setColor(Color.WHITE);
+					drawFittedString(g2, r.name, listX + 24, iy + 15, listW - 36);
+
+					// Detail
+					g2.setFont(new Font("SansSerif", Font.PLAIN, 9));
+					g2.setColor(new Color(180, 180, 180));
+					drawFittedString(g2, r.detail, listX + 24, iy + 15, listW - 36);
+				}
+			}
+
+			// Footer hint
+			g2.setFont(new Font("SansSerif", Font.PLAIN, 9));
+			g2.setColor(new Color(150, 150, 150));
+			drawFittedString(g2, "↑↓ navigate · Enter to go · ESC to close · Backspace to delete", x + 14, y + panelH - 10, panelW - 28);
 		}
 
 		/**
@@ -6169,7 +6488,7 @@ System.nanoTime();
 				if (line != null && !line.isBlank()) eventLines.add(0, line);
 			}
 			CampaignSnapshot.ArmyView yourArmy = findCommandedArmy(snapshot);
-			int statusLines = yourArmy == null ? 1 : 2;
+			int statusLines = yourArmy == null ? 3 : 4;
 			int panelHeight = 10 + statusLines * 13 + (eventLines.isEmpty() ? 0 : 7 + eventLines.size() * 12);
 			int panelY = screenHeight - 32 - panelHeight - 8;
 			int panelX = 8;
@@ -6192,6 +6511,20 @@ System.nanoTime();
 											? "the nearest settlement"
 											: snapshot.player.nearestSettlementName);
 			drawFittedString(g2, partyLine, panelX + 8, lineY, panelW - 16);
+			lineY += 13;
+			g2.setColor(new Color(240, 214, 140));
+			String objective = "★ " + campaignObjectiveLabel(snapshot.player.objective)
+					+ " · " + Math.round(snapshot.player.objectiveProgress * 100.0) + "%"
+					+ (snapshot.player.objectiveCompleted ? " ✓" : "");
+			drawFittedString(g2, objective, panelX + 8, lineY, panelW - 16);
+			lineY += 13;
+			g2.setColor(new Color(190, 210, 220));
+			String stanceLine = "Stance " + campaignStanceLabel(snapshot.player.partyStance)
+					+ " · morale " + snapshot.player.partyMorale + "% · hostile contact x"
+					+ String.format(java.util.Locale.ROOT, "%.2f",
+							snapshot.player.encounterRadiusMultiplier)
+					+ (snapshot.player.canCamp ? " · Z to camp" : "");
+			drawFittedString(g2, stanceLine, panelX + 8, lineY, panelW - 16);
 			lineY += 13;
 			if (yourArmy != null) {
 				g2.setColor(new Color(205, 220, 225));
@@ -6222,6 +6555,29 @@ System.nanoTime();
 			if (days > 0) return days + "d " + hours + "h";
 			if (hours > 0) return hours + "h " + mins + "m";
 			return mins + "m";
+		}
+
+		/** Human-readable label for a saved objective tier name. */
+		private static String campaignObjectiveLabel(String objective) {
+			if (objective == null) return "Free roaming";
+			return switch (objective) {
+				case "ESTABLISH_FOOTHOLD" -> "Establish a foothold";
+				case "JOIN_REALM" -> "Join a realm";
+				case "GAIN_VASSALAGE" -> "Gain a vassalage";
+				case "BECOME_RULER" -> "Become a ruler";
+				case "UNITE_REALM" -> "Unite the realm";
+				case "FORM_EMPIRE" -> "Form an empire";
+				case "DYNASTY_SURVIVAL" -> "Secure your dynasty";
+				case "LEGENDARY_WEALTH" -> "Build legendary wealth";
+				default -> "Free roaming";
+			};
+		}
+
+		/** Human-readable label for a party travel stance name. */
+		private static String campaignStanceLabel(String stance) {
+			if (stance == null) return "Defensive";
+			String lower = stance.toLowerCase(java.util.Locale.ROOT).replace('_', ' ');
+			return Character.toUpperCase(lower.charAt(0)) + lower.substring(1);
 		}
 
 		/** Bannerlord-like hover card for an army token. */
@@ -6444,7 +6800,8 @@ System.nanoTime();
 			if (activeCampaignTab == CampaignTab.OVERVIEW) return;
 			// The war and fief panels need two-column detail, so they are allowed to be taller.
 			int panelHeight = activeCampaignTab == CampaignTab.WAR || activeCampaignTab == CampaignTab.FIEFS
-					|| activeCampaignTab == CampaignTab.CRIME ? 212 : 166;
+					|| activeCampaignTab == CampaignTab.CRIME || activeCampaignTab == CampaignTab.PARTY
+							? 212 : 166;
 			int panelY = screenHeight - 39 - panelHeight;
 			g2.setColor(new Color(12, 18, 25, 242));
 			g2.fillRoundRect(18, panelY, screenWidth - 36, panelHeight, 12, 12);
@@ -6456,6 +6813,7 @@ System.nanoTime();
 			g2.setColor(Color.WHITE);
 			int y = panelY + 44;
 			kingdomManagementHitboxes.clear();
+			partyManagementHitboxes.clear();
 			switch (activeCampaignTab) {
 				case INVENTORY -> {
 					if (snapshot.player != null) {
@@ -6466,20 +6824,84 @@ System.nanoTime();
 					}
 				}
 				case PARTY -> {
+					partyManagementHitboxes.clear();
 					if (snapshot.player != null) {
+						CampaignSnapshot.PlayerView view = snapshot.player;
+						g2.setColor(new Color(240, 214, 140));
+						drawFittedString(g2, "Morale " + view.partyMorale + "% · companions "
+								+ view.companionCount + " · avg loyalty " + view.averageLoyalty
+								+ "% · party " + view.partySize, 32, y, 660);
+						y += 16;
+						String[] stanceKeys = {"AGGRESSIVE", "DEFENSIVE", "EVASIVE", "SCOUT"};
+						String[] stanceLabels = {"Aggressive", "Defensive", "Evasive", "Scouting"};
+						for (int i = 0; i < stanceKeys.length; i++) {
+							Rectangle button = new Rectangle(32 + i * 112, y, 106, 17);
+							partyManagementHitboxes.put("STANCE:" + stanceKeys[i], button);
+							boolean activeStance = stanceKeys[i].equals(view.partyStance);
+							g2.setColor(activeStance ? new Color(150, 112, 48) : new Color(44, 56, 66));
+							g2.fillRoundRect(button.x, button.y, button.width, button.height, 5, 5);
+							g2.setColor(new Color(214, 190, 134));
+							g2.drawRoundRect(button.x, button.y, button.width, button.height, 5, 5);
+							g2.setFont(new Font("SansSerif", Font.BOLD, 9));
+							g2.setColor(Color.WHITE);
+							drawCenteredFittedString(g2, stanceLabels[i], button.x + 2,
+									button.y + 12, button.width - 4);
+						}
+						if (view.canCamp) {
+							Rectangle camp = new Rectangle(32 + 4 * 112 + 6, y, 96, 17);
+							partyManagementHitboxes.put("CAMP", camp);
+							g2.setColor(new Color(54, 92, 64, 235));
+							g2.fillRoundRect(camp.x, camp.y, camp.width, camp.height, 5, 5);
+							g2.setColor(new Color(190, 224, 184));
+							g2.drawRoundRect(camp.x, camp.y, camp.width, camp.height, 5, 5);
+							g2.setColor(Color.WHITE);
+							g2.setFont(new Font("SansSerif", Font.BOLD, 9));
+							drawCenteredFittedString(g2, "Make Camp", camp.x + 2,
+									camp.y + 12, camp.width - 4);
+						}
+						y += 23;
+						g2.setFont(new Font("Monospaced", Font.PLAIN, 11));
 						int shown = 0;
-						for (Long memberId : snapshot.player.partyMemberIds) {
+						for (Long memberId : view.partyMemberIds) {
 							CampaignSnapshot.PersonView person = findPerson(snapshot, memberId);
 							if (person == null) continue;
 							int columnX = shown % 2 == 0 ? 32 : 390;
-							int rowY = y + (shown / 2) * 15;
-							if (rowY > panelY + panelHeight - 12) break;
-							drawFittedString(g2, person.name + " · " + person.goal.replace('_', ' ')
-								+ " " + person.goalUrgency + " · opinion " + person.opinionOfPlayer,
-								columnX, rowY, 330);
+							int rowY = y + (shown / 2) * 30;
+							if (rowY > panelY + panelHeight - 14) break;
+							if (person.companion) {
+								g2.setColor(new Color(226, 214, 176));
+								drawFittedString(g2, person.name + " · " + person.companionRole
+										+ " L" + person.companionLevel + " · loyalty " + person.loyalty
+										+ "% · " + person.companionTrait, columnX, rowY, 320);
+								g2.setColor(new Color(174, 196, 202));
+								g2.setFont(new Font("SansSerif", Font.PLAIN, 9));
+								drawFittedString(g2, "Goal: " + person.questSummary
+										+ " · bond " + person.averageBond, columnX + 8, rowY + 12, 308);
+								g2.setFont(new Font("Monospaced", Font.PLAIN, 11));
+								Rectangle dismiss = new Rectangle(columnX + 320, rowY - 10, 12, 12);
+								partyManagementHitboxes.put("DISMISS:" + person.id, dismiss);
+								g2.setColor(new Color(120, 58, 48));
+								g2.fillRoundRect(dismiss.x, dismiss.y, dismiss.width, dismiss.height, 3, 3);
+								g2.setColor(Color.WHITE);
+								g2.setFont(new Font("SansSerif", Font.BOLD, 8));
+								drawCenteredFittedString(g2, "x", dismiss.x + 1,
+										dismiss.y + 9, dismiss.width - 2);
+								g2.setFont(new Font("Monospaced", Font.PLAIN, 11));
+							} else {
+								g2.setColor(new Color(240, 224, 175));
+								drawFittedString(g2, person.name + " · you · "
+										+ person.goal.replace('_', ' '), columnX, rowY, 320);
+								g2.setFont(new Font("SansSerif", Font.PLAIN, 9));
+								g2.setColor(new Color(174, 196, 202));
+								drawFittedString(g2, "Reputation " + person.opinionOfPlayer
+										+ " · " + person.activity, columnX + 8, rowY + 12, 308);
+								g2.setFont(new Font("Monospaced", Font.PLAIN, 11));
+							}
 							shown++;
 						}
-						if (shown == 0) drawFittedString(g2, "Your party has no listed companions.", 32, y, 690);
+						if (shown == 0) drawFittedString(g2,
+								"Your party has no listed companions. Recruit people in a settlement.",
+								32, y, 690);
 					}
 				}
 				case CONTRACTS -> {

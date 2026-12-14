@@ -1,0 +1,16 @@
+{
+	"id": "event.test_granary",
+	"category": "events",
+	"title": "Test Granary",
+	"text": "Placeholder event used only by the content validator test.",
+	"conditions": {
+		"all": [
+			{"has_flag": "test_ready"},
+			{"stat": "standing", "gte": 1}
+		]
+	},
+	"effects": [
+		{"type": "set_flag", "flag": "test_event_seen"},
+		{"type": "modify_stat", "target": "standing", "amount": 1}
+	]
+}

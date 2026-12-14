@@ -15,6 +15,8 @@ import world.economy.MoneyAccount;
 import world.trade.TradeSystem;
 import world.politics.KingdomStrategySystem;
 import world.politics.PoliticsSystem;
+import world.politics.Claim;
+import world.politics.Title;
 import world.diplomacy.DiplomacySystem;
 import world.military.MilitarySystem;
 import world.military.WarSystem;
@@ -254,9 +256,121 @@ public class WorldSimulation {
         switch (event.type) {
             case "DEFAULT":
                 break;
+            case "AMBITION_RIVAL_CLAIMANT":
+                handleAmbitionRivalClaimant(currentMinute);
+                break;
+            case "AMBITION_LOST_HEIR":
+                handleAmbitionLostHeir(currentMinute);
+                break;
+            case "AMBITION_ANCIENT_THREAT":
+                handleAmbitionAncientThreat(currentMinute);
+                break;
+            case "AMBITION_MONTHLY_OPPORTUNITY":
+                handleAmbitionMonthlyOpportunity(currentMinute, event.detail);
+                break;
             default:
                 break;
         }
+    }
+
+    /** Rival claimant appears when player gains a title. */
+    private void handleAmbitionRivalClaimant(long minute) {
+        if (world.player == null || world.player.kingdomRole == PlayerCampaignState.KingdomRole.NONE) return;
+        if (world.player.titleIds.isEmpty()) return; // Only if player has a title
+
+        // Find a suitable realm with a crown
+        Realm targetRealm = null;
+        for (Realm r : world.realms.values()) {
+            if (r.rulerTitleId != 0 && r.rulerPersonId != null) {
+                Person ruler = world.people.get(r.rulerPersonId);
+                if (ruler != null && ruler.alive) {
+                    targetRealm = r;
+                    break;
+                }
+            }
+        }
+        if (targetRealm == null) return;
+
+        // Create a claimant
+        long claimantId = world.idGenerator.next();
+        Person claimant = new Person(claimantId, "Lord", "Rival", Person.Sex.MALE,
+                -30L * WorldConfig.MINUTES_PER_YEAR);
+        claimant.currentSettlementId = targetRealm.capitalSettlementId != null ? targetRealm.capitalSettlementId : targetRealm.rulerPersonId;
+        claimant.homeSettlementId = claimant.currentSettlementId;
+        claimant.type = Person.PersonType.NOBLE;
+        claimant.opinionOfPlayer = -80;
+        claimant.rememberLifeEvent("Declared a rival claim to the throne", minute);
+        world.people.put(claimantId, claimant);
+
+        // Create claim on the crown
+        Title crown = world.titles.get(targetRealm.rulerTitleId);
+        if (crown != null) {
+            Claim claim = new Claim(world.idGenerator.next(),
+                    claimantId, crown.id, 75.0,
+                    Claim.ClaimSource.DISPUTED_SUCCESSION, minute);
+            world.claims.put(claim.id, claim);
+            crown.claimIds.add(claim.id);
+        }
+
+        context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute,
+                "RIVAL_CLAIMANT_APPEARED",
+                claimant.givenName + " " + claimant.familyName + " presses a claim on " + targetRealm.name + "'s throne!"));
+    }
+
+    /** Lost heir event when player becomes a ruler. */
+    private void handleAmbitionLostHeir(long minute) {
+        if (world.player == null) return;
+        boolean isRuler = false;
+        for (Realm r : world.realms.values()) {
+            if (r.rulerPersonId != null && r.rulerPersonId == world.player.personId) {
+                isRuler = true;
+                break;
+            }
+        }
+        if (!isRuler) return;
+
+        context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute,
+                "LOST_HEIR_RUMOR",
+                "Rumors spread of a lost heir to a fallen dynasty. Finding them could secure a powerful alliance."));
+    }
+
+    /** Ancient threat awakens when player forms an empire. */
+    private void handleAmbitionAncientThreat(long minute) {
+        if (world.player == null) return;
+        int realmCount = 0;
+        for (Realm r : world.realms.values()) {
+            if (r.rulerPersonId != null && r.rulerPersonId == world.player.personId) realmCount++;
+        }
+        if (realmCount < 2) return; // Only for emperors
+
+        context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute,
+                "ANCIENT_THREAT_AWAKENS",
+                "From the wastes beyond the map, an ancient power stirs. The great realms must unite or fall."));
+    }
+
+    /** Monthly opportunity events. */
+    private void handleAmbitionMonthlyOpportunity(long minute, String detail) {
+        if (world.player == null) return;
+        int monthNum = Integer.parseInt(detail);
+
+        String[] opportunities = {
+            "A wealthy merchant offers a lucrative trade contract.",
+            "A band of mercenaries seeks a new commander.",
+            "A scholar claims to have found a map to a lost ruin.",
+            "A minor noble requests aid against a usurper.",
+            "A religious pilgrimage passes through your lands.",
+            "A dragon has been sighted in the northern mountains.",
+            "A plague breaks out in a neighboring realm.",
+            "A comet streaks across the sky — omens abound.",
+            "A master smith offers to forge a legendary weapon.",
+            "A spy network operates in your territory.",
+            "A magical anomaly appears in the capital.",
+            "The harvest festival brings unexpected guests."
+        };
+
+        String msg = opportunities[(monthNum - 1) % opportunities.length];
+        context.eventBus.publish(new WorldEvent(world.idGenerator.next(), minute,
+                "MONTHLY_OPPORTUNITY", msg));
     }
 
     /** Publish an event to all subscribers. */

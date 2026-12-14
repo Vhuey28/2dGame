@@ -1,0 +1,176 @@
+{
+	"id": "economy.workshops",
+	"category": "economy",
+	"name": "Workshops, Village Production and Buildings",
+	"recipes": [
+		{
+			"id": "village_farm",
+			"name": "Village Farm",
+			"output": "grain",
+			"inputs": {},
+			"base_output": 10.0,
+			"base_wage": 1.0,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["VILLAGE"],
+			"manager_wage": 0.0
+		},
+		{
+			"id": "village_orchard",
+			"name": "Village Orchard",
+			"output": "vegetables",
+			"inputs": {},
+			"base_output": 8.0,
+			"base_wage": 1.0,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["VILLAGE"],
+			"manager_wage": 0.0
+		},
+		{
+			"id": "village_pasture",
+			"name": "Village Pasture",
+			"output": "meat",
+			"inputs": {},
+			"base_output": 5.0,
+			"base_wage": 1.0,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["VILLAGE"],
+			"manager_wage": 0.0
+		},
+		{
+			"id": "village_sawmill",
+			"name": "Village Sawmill",
+			"output": "timber",
+			"inputs": {},
+			"base_output": 7.0,
+			"base_wage": 1.0,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["VILLAGE"],
+			"manager_wage": 0.0
+		},
+		{
+			"id": "village_mine",
+			"name": "Village Mine",
+			"output": "iron",
+			"inputs": {},
+			"base_output": 4.0,
+			"base_wage": 1.2,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["VILLAGE"],
+			"manager_wage": 0.0
+		},
+		{
+			"id": "village_trapper",
+			"name": "Village Trapper",
+			"output": "furs",
+			"inputs": {},
+			"base_output": 4.0,
+			"base_wage": 1.0,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["VILLAGE"],
+			"manager_wage": 0.0
+		},
+		{
+			"id": "town_bakery",
+			"name": "Town Bakery",
+			"output": "ale",
+			"inputs": {"grain": 2.0},
+			"base_output": 4.0,
+			"base_wage": 2.0,
+			"purchase_cost": 220,
+			"purchasable": true,
+			"allowed_kinds": ["TOWN"],
+			"manager_wage": 3.0
+		},
+		{
+			"id": "town_smithy",
+			"name": "Town Smithy",
+			"output": "tools",
+			"inputs": {"iron": 2.0},
+			"base_output": 3.0,
+			"base_wage": 2.4,
+			"purchase_cost": 280,
+			"purchasable": true,
+			"allowed_kinds": ["TOWN"],
+			"manager_wage": 3.0
+		},
+		{
+			"id": "town_weaver",
+			"name": "Town Weaver",
+			"output": "cloth",
+			"inputs": {"furs": 2.0},
+			"base_output": 3.0,
+			"base_wage": 2.2,
+			"purchase_cost": 240,
+			"purchasable": true,
+			"allowed_kinds": ["TOWN"],
+			"manager_wage": 3.0
+		},
+		{
+			"id": "castle_armory",
+			"name": "Castle Armory",
+			"output": "weapons",
+			"inputs": {"iron": 2.0, "tools": 1.0},
+			"base_output": 2.0,
+			"base_wage": 3.0,
+			"purchase_cost": 0,
+			"purchasable": false,
+			"allowed_kinds": ["CASTLE"],
+			"manager_wage": 0.0
+		}
+	],
+	"buildings": [
+		{
+			"id": "granary",
+			"name": "Granary",
+			"cost": 180,
+			"prosperity": 1.0,
+			"food": 0.08,
+			"security": 0.0,
+			"loyalty": 1.0,
+			"militia": 0.0,
+			"description": "Stores the harvest and protects the settlement from a bad season."
+		},
+		{
+			"id": "market_hall",
+			"name": "Market Hall",
+			"cost": 260,
+			"prosperity": 4.0,
+			"food": 0.0,
+			"security": 0.0,
+			"loyalty": 1.0,
+			"militia": 0.0,
+			"description": "Draws more traders and widens the settlement's market."
+		},
+		{
+			"id": "walls",
+			"name": "Walls",
+			"cost": 320,
+			"prosperity": 0.0,
+			"food": 0.0,
+			"security": 8.0,
+			"loyalty": 0.0,
+			"militia": 2.0,
+			"description": "Raises security and gives the militia a stronger position."
+		},
+		{
+			"id": "temple",
+			"name": "Temple",
+			"cost": 200,
+			"prosperity": 1.0,
+			"food": 0.0,
+			"security": 0.0,
+			"loyalty": 5.0,
+			"militia": 0.0,
+			"description": "A public building that steadies loyalty through hard seasons."
+		}
+	],
+	"contract_items": ["grain", "vegetables", "meat", "tools", "cloth", "iron"],
+	"contract_quantity": [6, 18],
+	"contract_reward_multiplier": 1.7
+}

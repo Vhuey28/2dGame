@@ -1,0 +1,68 @@
+{
+	"id": "catalog.phase2",
+	"category": "catalogs",
+	"name": "Phase 2 cultures, troop trees and trade goods",
+	"cultures": [
+		{
+			"id": "ardeni",
+			"name": "Ardeni",
+			"troop_type_ids": ["ardeni_recruit", "ardeni_soldier", "ardeni_archer", "ardeni_veteran", "ardeni_elite"],
+			"item_type_ids": ["grain", "vegetables", "meat", "ale", "timber", "iron", "tools", "weapons", "armor", "cloth", "horses", "medicine", "furs"]
+		},
+		{
+			"id": "baloric",
+			"name": "Baloric",
+			"troop_type_ids": ["baloric_recruit", "baloric_soldier", "baloric_archer", "baloric_veteran", "baloric_elite"],
+			"item_type_ids": ["grain", "vegetables", "meat", "ale", "timber", "iron", "tools", "weapons", "armor", "cloth", "horses", "medicine", "furs"]
+		},
+		{
+			"id": "kestrel",
+			"name": "Kestrel",
+			"troop_type_ids": ["kestrel_recruit", "kestrel_soldier", "kestrel_archer", "kestrel_veteran", "kestrel_elite"],
+			"item_type_ids": ["grain", "vegetables", "meat", "ale", "timber", "iron", "tools", "weapons", "armor", "cloth", "horses", "medicine", "furs"]
+		},
+		{
+			"id": "outlaw",
+			"name": "Outlaw",
+			"troop_type_ids": ["outlaw_recruit", "outlaw_soldier", "outlaw_archer", "outlaw_veteran", "outlaw_elite"],
+			"item_type_ids": ["grain", "vegetables", "meat", "ale", "timber", "iron", "tools", "weapons", "armor", "cloth", "horses", "medicine", "furs"]
+		}
+	],
+	"troop_types": [
+		{"id": "ardeni_recruit", "name": "Ardeni Recruit", "culture": "ardeni", "tier": 1, "is_mounted": false, "is_ranged": false, "base_wage": 2, "recruit_cost": 12, "power": 9.0, "upgrade_targets": ["ardeni_soldier", "ardeni_archer"], "upgrade_xp": 80, "upgrade_cost": 15},
+		{"id": "ardeni_soldier", "name": "Ardeni Soldier", "culture": "ardeni", "tier": 2, "is_mounted": false, "is_ranged": false, "base_wage": 4, "recruit_cost": 24, "power": 18.0, "upgrade_targets": ["ardeni_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "ardeni_archer", "name": "Ardeni Archer", "culture": "ardeni", "tier": 2, "is_mounted": false, "is_ranged": true, "base_wage": 4, "recruit_cost": 24, "power": 21.0, "upgrade_targets": ["ardeni_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "ardeni_veteran", "name": "Ardeni Veteran", "culture": "ardeni", "tier": 3, "is_mounted": false, "is_ranged": false, "base_wage": 6, "recruit_cost": 36, "power": 32.0, "upgrade_targets": ["ardeni_elite"], "upgrade_xp": 240, "upgrade_cost": 45},
+		{"id": "ardeni_elite", "name": "Ardeni Knight", "culture": "ardeni", "tier": 4, "is_mounted": true, "is_ranged": false, "base_wage": 8, "recruit_cost": 48, "power": 54.0, "upgrade_targets": [], "upgrade_xp": 320, "upgrade_cost": 60},
+		{"id": "baloric_recruit", "name": "Baloric Recruit", "culture": "baloric", "tier": 1, "is_mounted": false, "is_ranged": false, "base_wage": 2, "recruit_cost": 12, "power": 9.0, "upgrade_targets": ["baloric_soldier", "baloric_archer"], "upgrade_xp": 80, "upgrade_cost": 15},
+		{"id": "baloric_soldier", "name": "Baloric Soldier", "culture": "baloric", "tier": 2, "is_mounted": false, "is_ranged": false, "base_wage": 4, "recruit_cost": 24, "power": 18.0, "upgrade_targets": ["baloric_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "baloric_archer", "name": "Baloric Archer", "culture": "baloric", "tier": 2, "is_mounted": false, "is_ranged": true, "base_wage": 4, "recruit_cost": 24, "power": 21.0, "upgrade_targets": ["baloric_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "baloric_veteran", "name": "Baloric Veteran", "culture": "baloric", "tier": 3, "is_mounted": false, "is_ranged": false, "base_wage": 6, "recruit_cost": 36, "power": 32.0, "upgrade_targets": ["baloric_elite"], "upgrade_xp": 240, "upgrade_cost": 45},
+		{"id": "baloric_elite", "name": "Baloric Knight", "culture": "baloric", "tier": 4, "is_mounted": true, "is_ranged": false, "base_wage": 8, "recruit_cost": 48, "power": 54.0, "upgrade_targets": [], "upgrade_xp": 320, "upgrade_cost": 60},
+		{"id": "kestrel_recruit", "name": "Kestrel Recruit", "culture": "kestrel", "tier": 1, "is_mounted": false, "is_ranged": false, "base_wage": 2, "recruit_cost": 12, "power": 9.0, "upgrade_targets": ["kestrel_soldier", "kestrel_archer"], "upgrade_xp": 80, "upgrade_cost": 15},
+		{"id": "kestrel_soldier", "name": "Kestrel Soldier", "culture": "kestrel", "tier": 2, "is_mounted": false, "is_ranged": false, "base_wage": 4, "recruit_cost": 24, "power": 18.0, "upgrade_targets": ["kestrel_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "kestrel_archer", "name": "Kestrel Archer", "culture": "kestrel", "tier": 2, "is_mounted": false, "is_ranged": true, "base_wage": 4, "recruit_cost": 24, "power": 21.0, "upgrade_targets": ["kestrel_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "kestrel_veteran", "name": "Kestrel Veteran", "culture": "kestrel", "tier": 3, "is_mounted": false, "is_ranged": false, "base_wage": 6, "recruit_cost": 36, "power": 32.0, "upgrade_targets": ["kestrel_elite"], "upgrade_xp": 240, "upgrade_cost": 45},
+		{"id": "kestrel_elite", "name": "Kestrel Knight", "culture": "kestrel", "tier": 4, "is_mounted": true, "is_ranged": false, "base_wage": 8, "recruit_cost": 48, "power": 54.0, "upgrade_targets": [], "upgrade_xp": 320, "upgrade_cost": 60},
+		{"id": "outlaw_recruit", "name": "Outlaw Recruit", "culture": "outlaw", "tier": 1, "is_mounted": false, "is_ranged": false, "base_wage": 2, "recruit_cost": 12, "power": 9.0, "upgrade_targets": ["outlaw_soldier", "outlaw_archer"], "upgrade_xp": 80, "upgrade_cost": 15},
+		{"id": "outlaw_soldier", "name": "Outlaw Soldier", "culture": "outlaw", "tier": 2, "is_mounted": false, "is_ranged": false, "base_wage": 4, "recruit_cost": 24, "power": 18.0, "upgrade_targets": ["outlaw_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "outlaw_archer", "name": "Outlaw Archer", "culture": "outlaw", "tier": 2, "is_mounted": false, "is_ranged": true, "base_wage": 4, "recruit_cost": 24, "power": 21.0, "upgrade_targets": ["outlaw_veteran"], "upgrade_xp": 160, "upgrade_cost": 30},
+		{"id": "outlaw_veteran", "name": "Outlaw Veteran", "culture": "outlaw", "tier": 3, "is_mounted": false, "is_ranged": false, "base_wage": 6, "recruit_cost": 36, "power": 32.0, "upgrade_targets": ["outlaw_elite"], "upgrade_xp": 240, "upgrade_cost": 45},
+		{"id": "outlaw_elite", "name": "Outlaw Marauder", "culture": "outlaw", "tier": 4, "is_mounted": true, "is_ranged": false, "base_wage": 8, "recruit_cost": 48, "power": 54.0, "upgrade_targets": [], "upgrade_xp": 320, "upgrade_cost": 60}
+	],
+	"item_types": [
+		{"id": "grain", "name": "Grain", "category": "FOOD", "base_value": 2.0, "weight": 0.5, "food_value": 1.0, "perishable": true},
+		{"id": "vegetables", "name": "Vegetables", "category": "FOOD", "base_value": 3.0, "weight": 0.6, "food_value": 1.0, "perishable": true},
+		{"id": "meat", "name": "Salt Meat", "category": "FOOD", "base_value": 6.0, "weight": 0.8, "food_value": 1.5, "perishable": false},
+		{"id": "ale", "name": "Ale", "category": "GOODS", "base_value": 4.0, "weight": 0.8, "food_value": 0.0, "perishable": false},
+		{"id": "timber", "name": "Timber", "category": "GOODS", "base_value": 3.0, "weight": 2.0, "food_value": 0.0, "perishable": false},
+		{"id": "iron", "name": "Iron", "category": "GOODS", "base_value": 9.0, "weight": 2.5, "food_value": 0.0, "perishable": false},
+		{"id": "tools", "name": "Tools", "category": "GOODS", "base_value": 18.0, "weight": 2.0, "food_value": 0.0, "perishable": false},
+		{"id": "weapons", "name": "Weapons", "category": "EQUIPMENT", "base_value": 24.0, "weight": 3.0, "food_value": 0.0, "perishable": false},
+		{"id": "armor", "name": "Armor", "category": "EQUIPMENT", "base_value": 32.0, "weight": 4.0, "food_value": 0.0, "perishable": false},
+		{"id": "cloth", "name": "Cloth", "category": "GOODS", "base_value": 8.0, "weight": 1.0, "food_value": 0.0, "perishable": false},
+		{"id": "horses", "name": "Horses", "category": "LIVESTOCK", "base_value": 45.0, "weight": 6.0, "food_value": 0.0, "perishable": false},
+		{"id": "medicine", "name": "Medicine", "category": "GOODS", "base_value": 20.0, "weight": 0.5, "food_value": 0.0, "perishable": false},
+		{"id": "furs", "name": "Furs", "category": "GOODS", "base_value": 14.0, "weight": 1.5, "food_value": 0.0, "perishable": false}
+	]
+}

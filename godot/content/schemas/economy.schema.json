@@ -1,0 +1,59 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"title": "Chronicle Conquest economy content",
+	"type": "object",
+	"required": ["id", "category", "recipes", "buildings", "contract_items", "contract_quantity", "contract_reward_multiplier"],
+	"properties": {
+		"id": {"const": "economy.workshops"},
+		"category": {"const": "economy"},
+		"name": {"type": "string"},
+		"recipes": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["id", "name", "output", "inputs", "base_output", "base_wage", "purchase_cost", "purchasable", "allowed_kinds", "manager_wage"],
+				"properties": {
+					"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+					"name": {"type": "string"},
+					"output": {"type": "string"},
+					"inputs": {"type": "object", "additionalProperties": {"type": "number", "minimum": 0}},
+					"base_output": {"type": "number", "minimum": 0},
+					"base_wage": {"type": "number", "minimum": 0},
+					"purchase_cost": {"type": "integer", "minimum": 0},
+					"purchasable": {"type": "boolean"},
+					"allowed_kinds": {"type": "array", "items": {"enum": ["VILLAGE", "TOWN", "CASTLE"]}},
+					"manager_wage": {"type": "number", "minimum": 0}
+				},
+				"additionalProperties": false
+			}
+		},
+		"buildings": {
+			"type": "array",
+			"items": {
+				"type": "object",
+				"required": ["id", "name", "cost", "prosperity", "food", "security", "loyalty", "militia", "description"],
+				"properties": {
+					"id": {"type": "string", "pattern": "^[a-z][a-z0-9_]*$"},
+					"name": {"type": "string"},
+					"cost": {"type": "integer", "minimum": 0},
+					"prosperity": {"type": "number"},
+					"food": {"type": "number"},
+					"security": {"type": "number"},
+					"loyalty": {"type": "number"},
+					"militia": {"type": "number"},
+					"description": {"type": "string"}
+				},
+				"additionalProperties": false
+			}
+		},
+		"contract_items": {"type": "array", "items": {"type": "string"}},
+		"contract_quantity": {
+			"type": "array",
+			"prefixItems": [{"type": "integer", "minimum": 1}, {"type": "integer", "minimum": 1}],
+			"minItems": 2,
+			"maxItems": 2
+		},
+		"contract_reward_multiplier": {"type": "number", "minimum": 1}
+	},
+	"additionalProperties": false
+}

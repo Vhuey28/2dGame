@@ -21,6 +21,10 @@ public final class Contract {
     public Long takerPartyId;
     public long resolvedMinute = -1L;
     public long escrowCoins;
+    /** Multi-stage work: 0 for a standalone offer, otherwise shared chain identity. */
+    public long chainId;
+    public int chainStep;
+    public int chainLength;
 
     public Contract(long id, ContractType type, long issuerSettlementId, long destinationSettlementId,
             long createdMinute, long deadlineMinute, long rewardCoins, long penaltyCoins,
@@ -37,6 +41,16 @@ public final class Contract {
         this.requiredQuantity = requiredQuantity;
     }
 
-    public enum ContractType { DELIVER_GOODS, DELIVER_MESSAGE, ESCORT_ROUTE }
+    public enum ContractType {
+        DELIVER_GOODS, DELIVER_MESSAGE, ESCORT_ROUTE,
+        /** Hunt a named outlaw or monster threatening the destination. */
+        BOUNTY,
+        /** Look into a rumour, crime scene or ruin; may unlock follow-up work. */
+        INVESTIGATE,
+        /** Guard a VIP rather than cargo. */
+        ESCORT_VIP,
+        /** Broker peace between feuding factions. */
+        MEDIATE
+    }
     public enum ContractStatus { OPEN, ACTIVE, COMPLETED, FAILED, EXPIRED }
 }

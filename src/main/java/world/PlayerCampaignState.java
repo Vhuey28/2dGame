@@ -6,10 +6,35 @@ import java.util.List;
 import java.util.Map;
 
 import world.economy.Inventory;
+import world.geography.Settlement;
 
 /** Persistent strategic identity for the adventurer; money and cargo are canonical on the world party. */
 public final class PlayerCampaignState {
     public enum KingdomRole { NONE, MERCENARY, LORD, KING }
+
+    /** High-level player objectives that drive the campaign narrative. */
+    public enum Objective {
+        NONE("No objective"),
+        ESTABLISH_FOOTHOLD("Establish a foothold: complete 3 contracts, earn 500 gold"),
+        JOIN_REALM("Join a realm as a mercenary or lord"),
+        GAIN_VASSALAGE("Gain a vassalage: earn a title and holding"),
+        BECOME_RULER("Become a ruler: claim a throne or be elected"),
+        UNITE_REALM("Unite the realm: control all settlements"),
+        FORM_EMPIRE("Form an empire: multiple kingdoms under your crown"),
+        DYNASTY_SURVIVAL("Secure your dynasty: have an educated heir"),
+        LEGENDARY_WEALTH("Amass legendary wealth: 100,000 gold in treasury"),
+        WORLD_CONQUEST("Conquer the known world: all realms vassalized");
+
+        public final String description;
+        Objective(String description) { this.description = description; }
+    }
+
+    /** Current campaign objective; updated automatically based on player tier. */
+    public Objective currentObjective = Objective.NONE;
+    /** Progress toward current objective (0.0 to 1.0). */
+    public double objectiveProgress = 0.0;
+    /** Whether the current objective has been completed (awaiting next tier). */
+    public boolean objectiveCompleted = false;
 
     /**
      * How much of the current conquest the adventurer personally won: battles fought and
@@ -129,5 +154,82 @@ public final class PlayerCampaignState {
     public void changeSettlementReputation(long settlementId, int amount) {
         settlementReputation.merge(settlementId, amount, Integer::sum);
         reputation = settlementReputation.values().stream().mapToInt(Integer::intValue).sum();
+    }
+
+    /** Recomputes the current objective and progress based on player state. */
+    public void updateObjective(WorldState world, long currentMinute) {
+        Objective old = currentObjective;
+        long partyGold = 0;
+        WorldParty party = world.parties.get(partyId);
+        if (party != null) partyGold = party.money.copperCoins;
+
+        int titlesHeld = titleIds.size();
+        boolean isRuler = false;
+        Realm playerRealm = null;
+        if (affiliatedRealmId != null) {
+            playerRealm = world.realms.get(affiliatedRealmId);
+            if (playerRealm != null && playerRealm.rulerPersonId != null
+                    && playerRealm.rulerPersonId == personId) {
+                isRuler = true;
+            }
+        }
+        int realmCount = 0;
+        if (isRuler) {
+            for (Realm r : world.realms.values()) {
+                if (r.rulerPersonId != null && r.rulerPersonId == personId) realmCount++;
+            }
+        }
+        int controlledSettlements = 0;
+        for (Settlement s : world.geography.getSettlements().values()) {
+            if (s.controllerRealmId != null && isRuler && playerRealm != null
+                    && s.controllerRealmId == playerRealm.id) controlledSettlements++;
+        }
+        int totalSettlements = world.geography.getSettlements().size();
+
+        // Determine objective tier
+        if (kingdomRole == KingdomRole.NONE) {
+            currentObjective = Objective.ESTABLISH_FOOTHOLD;
+            int contractsDone = acceptedContractIds.size();
+            objectiveProgress = Math.min(1.0, (contractsDone * 0.25) + (partyGold / 2000.0));
+        } else if (kingdomRole == KingdomRole.MERCENARY && !isRuler && titlesHeld == 0) {
+            currentObjective = Objective.GAIN_VASSALAGE;
+            objectiveProgress = Math.min(1.0, (partyGold / 5000.0) + (reputation / 200.0));
+        } else if ((kingdomRole == KingdomRole.LORD || titlesHeld > 0) && !isRuler) {
+            currentObjective = Objective.BECOME_RULER;
+            objectiveProgress = Math.min(1.0, (realmReputation.values().stream().mapToInt(Integer::intValue).max().orElse(0) / 100.0));
+        } else if (isRuler && realmCount == 1 && controlledSettlements < totalSettlements) {
+            currentObjective = Objective.UNITE_REALM;
+            objectiveProgress = totalSettlements > 0 ? Math.min(1.0, controlledSettlements / (double) totalSettlements) : 0.0;
+        } else if (isRuler && realmCount >= 2) {
+            currentObjective = Objective.FORM_EMPIRE;
+            objectiveProgress = Math.min(1.0, realmCount / 5.0);
+        } else if (isRuler && realmCount >= 1) {
+            // Check for heir
+            Person player = world.people.get(personId);
+            boolean hasHeir = false;
+            if (player != null) {
+                for (Person p : world.people.values()) {
+                    if (p.fatherId == personId || p.motherId == personId) {
+                        if (!p.isChild(currentMinute) && p.skills.learning > 30) {
+                            hasHeir = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            currentObjective = hasHeir ? Objective.LEGENDARY_WEALTH : Objective.DYNASTY_SURVIVAL;
+            objectiveProgress = hasHeir ? Math.min(1.0, partyGold / 100000.0) : 0.5;
+        } else {
+            currentObjective = Objective.NONE;
+            objectiveProgress = 0.0;
+        }
+
+        if (old != currentObjective) {
+            objectiveCompleted = false;
+            objectiveProgress = 0.0;
+        }
+        if (objectiveProgress >= 1.0 && !objectiveCompleted) {
+            objectiveCompleted = true;
+        }
     }
 }
