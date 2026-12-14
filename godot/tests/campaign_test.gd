@@ -21,6 +21,10 @@ func _check(condition: bool, label: String) -> void:
 func _run() -> void:
 	print("== Campaign world smoke test ==")
 	var world := CampaignWorld.new(12345)
+	_check(world._terrain_for_sample(-0.5, 0.5) == CampaignWorld.TERRAIN_MARSH,
+		"marsh threshold is checked before the broader forest threshold")
+	_check(world._terrain_for_sample(-0.4, 0.5) == CampaignWorld.TERRAIN_FOREST,
+		"forest terrain retains its expected noise range")
 	_check(world.realms.size() == 2, "two realms generated")
 	_check(world.settlements.size() == 6, "six settlements generated")
 	_check(world.roads.size() == 8, "road network generated")
@@ -58,8 +62,14 @@ func _run() -> void:
 				all_stocked = false
 	_check(all_priced, "all goods priced")
 	_check(all_stocked, "no negative stockpiles")
+	var delivery_goods_valid := true
+	for raw_contract in world.contracts.values():
+		var contract: Dictionary = raw_contract
+		if String(contract.get("type", "")) == "Deliver Goods" \
+				and not CampaignWorld.PLAYER_CARGO_GOODS.has(String(contract.get("good", ""))):
+			delivery_goods_valid = false
+	_check(delivery_goods_valid, "generated delivery contracts only request carriable goods")
 
-	var start_name := String(world.current_settlement()["name"])
 	var target_id := 0
 	for sid in world.settlements:
 		if String(world.settlements[sid]["name"]) == "Balor's Rest":
@@ -75,6 +85,45 @@ func _run() -> void:
 	var sell := world.sell_good(int(world.player["settlement_id"]), "grain", 3)
 	_check(bool(sell["ok"]) and int(world.player["grain"]) == grain_now - 3, "sell grain moves cargo")
 
+	# Unsupported market goods must fail without taking the player's money.
+	var home_id := int(world.player["settlement_id"])
+	var home: Dictionary = world.settlements[home_id]
+	home["stockpile"]["iron"] = 5
+	var coins_before_unsupported_buy := int(world.player["coins"])
+	var unsupported_buy := world.buy_good(home_id, "iron", 1)
+	_check(not bool(unsupported_buy["ok"])
+		and int(world.player["coins"]) == coins_before_unsupported_buy
+		and int(home["stockpile"]["iron"]) == 5,
+		"unsupported non-food purchase does not charge coins or remove stock")
+	var unknown_good_buy := world.buy_good(home_id, "not_a_good", 1)
+	_check(not bool(unknown_good_buy["ok"])
+		and int(world.player["coins"]) == coins_before_unsupported_buy,
+		"unknown market goods are rejected safely")
+	var unknown_settlement_buy := world.buy_good(-1, "grain", 1)
+	_check(not bool(unknown_settlement_buy["ok"]), "unknown market settlements are rejected safely")
+
+	# A delivery consumes the requested cargo item, not always grain.
+	var delivery_contract_id := world.next_id()
+	var delivery_contract: Dictionary = {
+		"id": delivery_contract_id,
+		"type": "Deliver Goods",
+		"issuer_id": home_id,
+		"destination_id": target_id,
+		"good": "vegetables",
+		"quantity": 2,
+		"status": "OPEN",
+		"taker": 0,
+		"reward": 0,
+		"penalty": 0,
+		"deadline": world.minute + CampaignWorld.MINUTES_PER_DAY * 10,
+		"description": "Test vegetable delivery",
+	}
+	world.contracts[delivery_contract_id] = delivery_contract
+	var accepted_delivery := world.accept_contract(delivery_contract_id)
+	_check(bool(accepted_delivery["ok"]), "vegetable delivery contract can be accepted")
+	world.player["vegetables"] = 2
+	var grain_before_delivery := int(world.player["grain"])
+
 	# Travel to the other realm.
 	var travel := world.begin_travel_to(target_id)
 	_check(bool(travel["ok"]), "travel begins")
@@ -86,6 +135,13 @@ func _run() -> void:
 			break
 	_check(bool(world.player["at_settlement"]), "travel arrives")
 	_check(int(world.player["settlement_id"]) == target_id, "arrived at Balor's Rest")
+	_check(String(delivery_contract["status"]) == "COMPLETED",
+		"vegetable delivery completes on arrival")
+	_check(not world.player["contracts"].has(delivery_contract_id),
+		"completed delivery leaves the active contract list")
+	_check(int(world.player["vegetables"]) == 0
+		and int(world.player["grain"]) == grain_before_delivery,
+		"delivery consumes only the requested cargo")
 
 	# Recruitment.
 	var recruit_id := 0
@@ -168,19 +224,44 @@ func _run() -> void:
 	var json := JSON.stringify(world.save_dict())
 	var parsed: Variant = JSON.parse_string(json)
 	_check(parsed is Dictionary, "campaign serialises to JSON")
+	_check(String(parsed.get("rng_state", "")) == str(world.rng.state),
+		"save records the full random-number-generator state")
 	var loaded := CampaignWorld.from_save_dict(parsed)
 	_check(loaded.minute == world.minute, "save keeps the clock")
+	_check(loaded.rng.state == world.rng.state, "load restores the random-number-generator state")
+	var original_next_roll := world._ri(0, 100000)
+	var loaded_next_roll := loaded._ri(0, 100000)
+	_check(original_next_roll == loaded_next_roll,
+		"loaded campaign continues the same random sequence")
 	_check(loaded.settlements.size() == world.settlements.size(), "save keeps settlements")
 	_check(loaded.households.size() == world.households.size(), "save keeps households")
 	_check(loaded.workplaces.size() == world.workplaces.size(), "save keeps workplaces")
 	_check(int(loaded.player["coins"]) == int(world.player["coins"]), "save keeps the player purse")
-	var legacy := world.save_dict()
+	var legacy := world.save_dict().duplicate(true)
 	legacy.erase("households")
 	legacy.erase("workplaces")
+	legacy.erase("rng_state")
 	legacy["version"] = 1
+	var legacy_delivery_id := int(legacy.get("id_counter", 0)) + 1
+	legacy["id_counter"] = legacy_delivery_id
+	legacy["contracts"][legacy_delivery_id] = {
+		"id": legacy_delivery_id,
+		"type": "Deliver Goods",
+		"issuer_id": int(world.player["settlement_id"]),
+		"destination_id": target_id,
+		"good": "iron",
+		"quantity": 2,
+		"status": "OPEN",
+		"taker": 0,
+		"reward": 20,
+		"penalty": 8,
+		"description": "Legacy iron delivery",
+	}
 	var migrated := CampaignWorld.from_save_dict(legacy)
 	_check(not migrated.households.is_empty(), "legacy save rebuilds households")
 	_check(not migrated.workplaces.is_empty(), "legacy save rebuilds workplaces")
+	_check(String(migrated.contracts[legacy_delivery_id]["good"]) == "grain",
+		"legacy impossible delivery contracts migrate to carriable goods")
 	var road: Dictionary = loaded.roads[0]
 	_check(loaded.road_path(int(road["a"]), int(road["b"])).size() >= 2, "save rebuilds the road graph")
 	loaded.advance_minutes(CampaignWorld.MINUTES_PER_DAY)

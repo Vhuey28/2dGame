@@ -350,11 +350,19 @@ func _on_sandbox_exit_requested() -> void:
 
 
 func _start_campaign() -> void:
+	campaign_world = CampaignWorld.new(randi())
+	campaign_screen = CampaignScreen.new()
+	campaign_screen.game = self
+	campaign_screen.setup(campaign_world)
+	campaign_screen.exit_requested.connect(return_to_menu)
+	campaign_screen.tactical_battle_requested.connect(_start_campaign_battle)
 	campaign_screen.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	campaign_screen.mouse_filter = Control.MOUSE_FILTER_STOP
+	ui_layer.add_child(campaign_screen)
 	campaign_battle_active = false
 	if hud != null:
 		hud.visible = false
+	campaign_screen.queue_redraw()
 	queue_redraw()
 
 

@@ -243,6 +243,9 @@ func _run() -> void:
 		"campaign world generated")
 	_check(not game.hud.visible, "tactical HUD hidden on the world map")
 	var screen = game.campaign_screen
+	_check(screen.is_inside_tree(), "campaign screen is attached to the UI")
+	_check(screen.game == game and screen.world == game.campaign_world,
+		"campaign screen is connected to the live game and generated world")
 	_check(screen.world.date_label() != "", "campaign date label resolves")
 	_check(screen._w2s(Vector2(150, 150)) != Vector2.ZERO, "campaign map transform works")
 	# Travel to the issuer of an open contract.
@@ -308,7 +311,7 @@ func _run() -> void:
 	_check(game.campaign_world == screen.world, "loaded world replaces the active campaign")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(screen.save_path))
 	# Battle bridge.
-	game._start_campaign_battle({
+	screen.tactical_battle_requested.emit({
 		"enemy_army_id": 0, "enemy_realm": 0, "enemy_soldiers": 40,
 		"enemy_name": "Test Host", "player_realm": 0, "player_soldiers": 0,
 	})
@@ -321,8 +324,8 @@ func _run() -> void:
 	game.tick_count = 60
 	game.tick()
 	_check(not game.campaign_battle_active and screen.visible, "campaign battle resolves and returns")
-	game.return_to_menu()
-	_check(game.campaign_screen == null and game.hud.visible, "leaving campaign restores the menu")
+	screen._on_button("exit", null)
+	_check(game.campaign_screen == null and game.hud.visible, "campaign exit action restores the menu")
 
 	# --- summary -----------------------------------------------------------
 	finished = true

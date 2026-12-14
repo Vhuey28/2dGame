@@ -1495,8 +1495,9 @@ func _draw_market(rect: Rect2) -> void:
 	_button(Rect2(x + 40, y + 172, 34, 20), "5", "qty_5", null, true, 9)
 	_button(Rect2(x + 80, y + 172, 34, 20), "10", "qty_10", null, true, 9)
 	_button(Rect2(x + 120, y + 172, 44, 20), "MAX", "qty_max", null, true, 9)
-	_button(Rect2(x + 180, y + 172, 62, 20), "BUY", "market_buy", null, true, 9, true)
-	_button(Rect2(x + 248, y + 172, 62, 20), "SELL", "market_sell", null, true, 9)
+	var can_carry_good := CampaignWorld.PLAYER_CARGO_GOODS.has(market_good)
+	_button(Rect2(x + 180, y + 172, 62, 20), "BUY", "market_buy", null, can_carry_good, 9, true)
+	_button(Rect2(x + 248, y + 172, 62, 20), "SELL", "market_sell", null, can_carry_good, 9)
 	_text("Grain and vegetables are the only cargo you can carry.", Vector2(x, y + 204), 7, MUTED)
 
 

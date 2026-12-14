@@ -18,6 +18,7 @@ const WORLD_MINUTES_PER_SECOND := 1.0
 
 const GOODS := ["grain", "vegetables", "meat", "timber", "stone", "iron", "tools",
 	"weapons", "armor", "cloth", "horses", "medicine"]
+const PLAYER_CARGO_GOODS := ["grain", "vegetables"]
 const GOOD_NAMES := {
 	"grain": "Grain", "vegetables": "Vegetables", "meat": "Meat", "timber": "Timber",
 	"stone": "Stone", "iron": "Iron Ore", "tools": "Tools", "weapons": "Weapons",
@@ -188,18 +189,23 @@ func _generate_terrain() -> void:
 			var ny := float(row) / float(terrain_rows - 1)
 			var edge := minf(minf(nx, 1.0 - nx), minf(ny, 1.0 - ny))
 			var n := noise.get_noise_2d(float(col) * 0.9, float(row) * 0.9)
-			var value := TERRAIN_PLAINS
-			if edge < 0.045:
-				value = TERRAIN_WATER
-			elif n > 0.47:
-				value = TERRAIN_MOUNTAINS
-			elif n > 0.30:
-				value = TERRAIN_HILLS
-			elif n < -0.34:
-				value = TERRAIN_FOREST
-			elif n < -0.46:
-				value = TERRAIN_MARSH
-			terrain.append(value)
+			terrain.append(_terrain_for_sample(n, edge))
+
+
+func _terrain_for_sample(noise_value: float, edge: float) -> int:
+	if edge < 0.045:
+		return TERRAIN_WATER
+	if noise_value > 0.47:
+		return TERRAIN_MOUNTAINS
+	if noise_value > 0.30:
+		return TERRAIN_HILLS
+	# Check the narrower marsh threshold first; otherwise every marsh sample is
+	# consumed by the broader forest condition below it.
+	if noise_value < -0.46:
+		return TERRAIN_MARSH
+	if noise_value < -0.34:
+		return TERRAIN_FOREST
+	return TERRAIN_PLAINS
 
 
 func _generate_geography() -> void:
@@ -905,7 +911,7 @@ func _generate_contracts() -> void:
 			"deadline": deadline,
 			"reward": reward,
 			"penalty": int(reward * 0.4),
-			"good": _pick(["grain", "vegetables", "medicine", "iron"]),
+			"good": _pick(PLAYER_CARGO_GOODS),
 			"quantity": _ri(2, 8),
 			"status": "OPEN",
 			"taker": 0,
@@ -1324,17 +1330,25 @@ func is_player_captive() -> bool:
 func _on_player_arrived(settlement_id: int) -> void:
 	for cid in contracts:
 		var contract: Dictionary = contracts[cid]
-		if String(contract["status"]) != "ACTIVE" or int(contract["taker"]) != int(player["person_id"]):
+		if String(contract.get("status", "")) != "ACTIVE" \
+				or int(contract.get("taker", 0)) != int(player.get("person_id", 0)):
 			continue
-		if int(contract["destination_id"]) != settlement_id:
+		if int(contract.get("destination_id", 0)) != settlement_id:
 			continue
-		if String(contract["type"]) == "Deliver Goods":
-			if int(player["grain"]) >= int(contract["quantity"]):
-				player["grain"] = int(player["grain"]) - int(contract["quantity"])
+		if String(contract.get("type", "")) == "Deliver Goods":
+			var good := String(contract.get("good", "grain"))
+			if not PLAYER_CARGO_GOODS.has(good):
+				_post("WARNING", "This delivery requests goods you cannot carry.")
+				continue
+			var quantity := maxi(1, int(contract.get("quantity", 1)))
+			var held := int(player.get(good, 0))
+			if held >= quantity:
+				player[good] = held - quantity
 				_complete_contract(contract)
 			else:
-				_post("WARNING", "You need %d grain for %s." % [contract["quantity"],
-					settlements[contract["issuer_id"]]["name"]])
+				var issuer: Dictionary = settlements.get(int(contract.get("issuer_id", 0)), {})
+				var issuer_name := String(issuer.get("name", "the issuer"))
+				_post("WARNING", "You need %d %s for %s." % [quantity, GOOD_NAMES[good], issuer_name])
 		else:
 			_complete_contract(contract)
 
@@ -1407,8 +1421,18 @@ func party_power() -> int:
 # ===========================================================================
 
 func buy_good(settlement_id: int, good: String, quantity: int) -> Dictionary:
-	if int(player["settlement_id"]) != settlement_id or not bool(player["at_settlement"]):
-		return {"ok": false, "message": "You must be in %s to trade." % settlements[settlement_id]["name"]}
+	var validation_error := ""
+	if not settlements.has(settlement_id):
+		validation_error = "Unknown settlement."
+	elif int(player.get("settlement_id", 0)) != settlement_id \
+			or not bool(player.get("at_settlement", false)):
+		validation_error = "You must be in %s to trade." % settlements[settlement_id]["name"]
+	elif not GOOD_BASE.has(good):
+		validation_error = "Unknown good."
+	elif not PLAYER_CARGO_GOODS.has(good):
+		validation_error = "Only grain and vegetables can be carried on the road."
+	if not validation_error.is_empty():
+		return {"ok": false, "message": validation_error}
 	quantity = clampi(quantity, 1, 99)
 	var stock := stock_at(settlement_id, good)
 	if stock < quantity:
@@ -1419,15 +1443,10 @@ func buy_good(settlement_id: int, good: String, quantity: int) -> Dictionary:
 	var carried := int(player["grain"]) + int(player["vegetables"])
 	if carried + quantity > int(player["cargo_capacity"]):
 		return {"ok": false, "message": "Not enough cargo space."}
+
+	# Validate every failure condition before changing either side of the trade.
 	player["coins"] = int(player["coins"]) - cost
-	if good == "grain":
-		player["grain"] = int(player["grain"]) + quantity
-	elif good == "vegetables":
-		player["vegetables"] = int(player["vegetables"]) + quantity
-	else:
-		# Non-food goods live in the settlement stockpile; the player trades them
-		# through contracts instead of a separate inventory screen in this port.
-		return {"ok": false, "message": "Only food can be carried on the road for now."}
+	player[good] = int(player[good]) + quantity
 	var s: Dictionary = settlements[settlement_id]
 	s["stockpile"][good] = int(s["stockpile"][good]) - quantity
 	_recompute_prices(s)
@@ -1436,24 +1455,23 @@ func buy_good(settlement_id: int, good: String, quantity: int) -> Dictionary:
 
 
 func sell_good(settlement_id: int, good: String, quantity: int) -> Dictionary:
-	if int(player["settlement_id"]) != settlement_id or not bool(player["at_settlement"]):
-		return {"ok": false, "message": "You must be in %s to trade." % settlements[settlement_id]["name"]}
+	if not settlements.has(settlement_id):
+		return {"ok": false, "message": "Unknown settlement."}
+	if int(player.get("settlement_id", 0)) != settlement_id \
+			or not bool(player.get("at_settlement", false)):
+		var settlement_name := String(settlements[settlement_id]["name"])
+		return {"ok": false, "message": "You must be in %s to trade." % settlement_name}
+	if not GOOD_BASE.has(good):
+		return {"ok": false, "message": "Unknown good."}
+	if not PLAYER_CARGO_GOODS.has(good):
+		return {"ok": false, "message": "You cannot carry that good."}
 	quantity = clampi(quantity, 1, 99)
-	var held := 0
-	if good == "grain":
-		held = int(player["grain"])
-	elif good == "vegetables":
-		held = int(player["vegetables"])
-	else:
-		return {"ok": false, "message": "You are not carrying that good."}
+	var held := int(player.get(good, 0))
 	if held < quantity:
 		return {"ok": false, "message": "You only have %d %s." % [held, GOOD_NAMES[good]]}
 	var earned := sell_price(settlement_id, good) * quantity
 	player["coins"] = int(player["coins"]) + earned
-	if good == "grain":
-		player["grain"] = held - quantity
-	else:
-		player["vegetables"] = held - quantity
+	player[good] = held - quantity
 	var s: Dictionary = settlements[settlement_id]
 	s["stockpile"][good] = int(s["stockpile"][good]) + quantity
 	_recompute_prices(s)
@@ -1519,6 +1537,8 @@ func accept_contract(contract_id: int) -> Dictionary:
 
 func _complete_contract(contract: Dictionary) -> void:
 	contract["status"] = "COMPLETED"
+	if player.has("contracts") and player["contracts"] is Array:
+		player["contracts"].erase(int(contract.get("id", 0)))
 	player["coins"] = int(player["coins"]) + int(contract["reward"])
 	_award_reputation(2)
 	_post("SUCCESS", "Contract complete: %s (+%d coins)." % [contract["description"], contract["reward"]])
@@ -1527,6 +1547,8 @@ func _complete_contract(contract: Dictionary) -> void:
 
 func _fail_contract(contract: Dictionary, reason: String) -> void:
 	contract["status"] = "FAILED"
+	if player.has("contracts") and player["contracts"] is Array:
+		player["contracts"].erase(int(contract.get("id", 0)))
 	player["coins"] = maxi(0, int(player["coins"]) - int(contract["penalty"]))
 	_award_reputation(-2)
 	_post("ERROR", "Contract failed: %s (%s)." % [contract["description"], reason])
@@ -2405,7 +2427,7 @@ func _generate_contract_offer() -> void:
 		"deadline": minute + MINUTES_PER_DAY * _ri(4, 12),
 		"reward": reward,
 		"penalty": int(reward * 0.4),
-		"good": _pick(["grain", "vegetables", "medicine", "iron"]),
+		"good": _pick(PLAYER_CARGO_GOODS),
 		"quantity": _ri(2, 8),
 		"status": "OPEN",
 		"taker": 0,
@@ -2717,9 +2739,12 @@ func save_dict() -> Dictionary:
 		if colour is Color:
 			saved_realms[realm_id]["colour"] = "#" + (colour as Color).to_html()
 	return {
-		"version": 2,
+		"version": 3,
 		"seed": seed,
 		"minute": minute,
+		# Store RNG state as text to avoid JSON's floating-point number precision
+		# from changing the next random result after a save/load cycle.
+		"rng_state": str(rng.state),
 		"id_counter": id_counter,
 		"last_event_id": last_event_id,
 		"next_event_minute": next_event_minute,
@@ -2771,6 +2796,7 @@ static func from_save_dict(data: Dictionary) -> CampaignWorld:
 	world.wars = world._normalize(data.get("wars", {}))
 	world.sieges = world._normalize(data.get("sieges", {}))
 	world.contracts = world._normalize(data.get("contracts", {}))
+	world._migrate_unavailable_delivery_goods()
 	world.player = world._normalize(data.get("player", {}))
 	world.events = world._normalize(data.get("events", []))
 	world.messages = world._normalize(data.get("messages", []))
@@ -2788,8 +2814,34 @@ static func from_save_dict(data: Dictionary) -> CampaignWorld:
 	world.next_event_minute = int(data.get("next_event_minute", 0))
 	if world.next_event_minute <= world.minute:
 		world.next_event_minute = world.minute + CampaignWorld.MINUTES_PER_DAY * 5
-	world.rng.seed = world.seed + world.minute
+	var saved_rng_state: Variant = data.get("rng_state", "")
+	if saved_rng_state is String and String(saved_rng_state).is_valid_int():
+		world.rng.state = String(saved_rng_state).to_int()
+	elif saved_rng_state is int:
+		world.rng.state = int(saved_rng_state)
+	else:
+		# Saves from the previous format did not include RNG state. Keep their
+		# established deterministic fallback rather than rejecting those saves.
+		world.rng.seed = world.seed + world.minute
 	return world
+
+
+func _migrate_unavailable_delivery_goods() -> void:
+	for contract_id in contracts:
+		var contract: Dictionary = contracts[contract_id]
+		if String(contract.get("type", "")) != "Deliver Goods":
+			continue
+		var good := String(contract.get("good", "grain"))
+		if PLAYER_CARGO_GOODS.has(good):
+			continue
+		# Earlier campaign versions generated medicine and iron deliveries even
+		# though the player could only carry food. Convert those active offers to
+		# a deliverable good so existing saves remain playable.
+		contract["good"] = "grain"
+		var issuer_id := int(contract.get("issuer_id", 0))
+		var destination_id := int(contract.get("destination_id", 0))
+		if settlements.has(issuer_id) and settlements.has(destination_id):
+			contract["description"] = _contract_description(contract)
 
 
 func _normalize(value: Variant) -> Variant:
